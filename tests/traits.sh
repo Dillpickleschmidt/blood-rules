@@ -37,6 +37,7 @@ git switch -qc topic
 mkdir .cache
 echo .cache/ >>.git/info/exclude
 echo 'namespace sample' >.cache/compiler_example.blood
+echo 'Package { name: "sample" }' >.cache/package.blood
 
 file=stores/src/traits.blood
 cat >"$file" <<'BLOOD'
@@ -74,9 +75,12 @@ grep -q 'stores.SamplesExt' "$tmp/first"
 
 second='impl SamplesExt for Frames { fn len(x: Frames) -> u64 { x.n } }'
 echo "$second" >>"$file"
-check 1 --staged
+mkdir "$tmp/scratch"
+TMPDIR="$tmp/scratch" check 1 --staged
+grep -qF "$tmp/scratch/" "$CALLS"
 diff -u "$tmp/first" "$tmp/out"
 test ! -d "$(cut -d' ' -f1 "$CALLS")"
+test -z "$(ls -A "$tmp/scratch")"
 git restore --worktree "$file"
 printf '/// Count frames.\nnamespace stores\n%s\n' "$second" >stores/src/frames.blood
 check 1 --staged
@@ -85,6 +89,12 @@ echo 'stores/src/frames.blood' >.gitignore
 git add .gitignore
 check 1 --staged
 diff -u "$tmp/first" "$tmp/out"
+mkdir stores/src/nested
+mv stores/src/frames.blood stores/src/nested/
+check 1 --staged
+diff -u "$tmp/first" "$tmp/out"
+mv stores/src/nested/frames.blood stores/src/
+rmdir stores/src/nested
 git rm -qf .gitignore
 check 1
 test "$(grep -c ' L16 ' "$tmp/out")" = 1

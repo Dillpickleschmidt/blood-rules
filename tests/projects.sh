@@ -66,3 +66,32 @@ check 2
 grep -q "must list '.'" "$tmp/out"
 echo 'Workspace { members: [".", "pkg/*"] }' >library/workspace.blood
 check 0
+
+git add .
+git commit -qm 'add the mixed workspace'
+echo 'pub trait Count { fn count(x: Self) -> u64 }' >>utility/src/lib.blood
+echo 'pub trait Read { fn read(x: Self) -> u64 }' >>library/pkg/left/src/lib.blood
+git add utility library/pkg/left
+echo 'invalid input' >>library/pkg/right/src/lib.blood
+mkdir "$tmp/scratch"
+TMPDIR="$tmp/scratch" check 1 --staged
+grep -q ' L16 .*left.Read' "$tmp/out"
+grep -qF "$PWD/utility --json show" "$CALLS"
+grep -F "$tmp/scratch/" "$CALLS" | grep -qF '/library --json show'
+test "$(wc -l <"$CALLS")" = 2
+
+git restore library/pkg/right
+package library/pkg/extra extra
+echo 'library/pkg/extra/' >>.git/info/exclude
+TMPDIR="$tmp/scratch" check 1 --staged
+grep -F "$tmp/scratch/" "$CALLS" | grep -qF '/library --json show'
+
+git restore --staged --worktree library
+echo 'invalid input' >>utility/src/lib.blood
+cat >"$tmp/bin/blood" <<'SH'
+#!/usr/bin/env bash
+test ! -e ../library || exit 1
+exec "$COMPILER" "$@"
+SH
+check 1 --staged
+grep -q ' L16 .*health.Count' "$tmp/out"

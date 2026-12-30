@@ -26,51 +26,75 @@ priv fn listed(layout: Layout, path: str) -> bool {
     layout.workspaces.any { ws => ws.prefix == prefix }
 }
 
-priv fn disk_matches_index(layout: Layout) -> bool needs { std.sys.Process } fails { Problem } {
-    // Blood can load ignored source files. Include them in this comparison with the index.
-    let changes = git([
-        "ls-files", "--modified", "--others", "-z", "--",
-        "*.blood", "*package.lock", "*blood-lint.json"
-    ])?
-    for path in changes.split("\0") {
-        if path.is_empty() { continue }
-        if !path.ends_with(".blood") || manifest(path) { return false }
-        if optional_root(layout, path)?.is_some() { return false }
+priv fn overlaps(path: str, root: str) -> bool {
+    path.starts_with(root) || root.starts_with(path)
+}
+
+priv fn untracked_directory(layout: Layout, prefix: str, path: str) -> bool fails { Problem } {
+    for pkg in layout.packages {
+        if overlaps(path, "${pkg.prefix}${pkg.source}") && root_for(layout, pkg)? == prefix {
+            return true
+        }
+    }
+    layout.workspaces.any { ws =>
+        ws.prefix == prefix
+            && ws.members.any { member =>
+                member.ends_with("*") && overlaps(path, "${ws.prefix}${directory(member)}")
+            }
+    }
+}
+
+priv fn input_changed(layout: Layout, batch: TraitBatch, path: str) -> bool fails { Problem } {
+    if path.ends_with("/") { return untracked_directory(layout, batch.prefix, path)? }
+    let name = std.path.file_name_view(path) ?? ""
+    let config = name == "package.lock" || name == "blood-lint.json"
+    if config || manifest(path) { return overlaps(directory(path), batch.prefix) }
+    if !path.ends_with(".blood") { return false }
+    let owner = optional_root(layout, path)? ?? return false
+    owner == batch.prefix
+}
+
+priv fn unstaged_paths(staged: bool) -> Vec<str> needs { std.sys.Process } fails { Problem } {
+    if !staged { return [] }
+    // Collapse untracked directories. Blood can still load ignored source files.
+    let paths = git(["ls-files", "--modified", "--others", "--directory", "-z"])?
+    paths.split("\0")
+}
+
+priv fn disk_matches_index(
+    layout: Layout,
+    batch: TraitBatch,
+    paths: [str],
+) -> bool fails { Problem } {
+    for path in paths {
+        if input_changed(layout, batch, path)? { return false }
     }
     true
 }
 
-priv fn query_directory(
-    change: Changes,
+priv fn checkout_root(prefix: str) -> str needs { std.sys.Fs } fails { Problem } {
+    let project = project_name(prefix)
+    let stat = stat_at(project)? ?? return "."
+    if stat.kind is .Dir { project } else { "." }
+}
+
+priv fn staged_copy(
     layout: Layout,
-) -> str needs { std.sys.Fs, std.sys.Process } fails { Problem } {
-    if !change.staged || disk_matches_index(layout)? { return "." }
-    export_index()?
-}
-
-priv fn export_directory() -> str needs { std.sys.Fs } fails { Problem } {
-    let seed = std.sys.Fs.temp_seed("blood-rules")
-    for i in 0..32 {
-        let path = "/tmp/blood-rules-${seed.0}-${seed.1}-$i"
-        std.sys.Fs.create_dir_mode(path, 448) catch {
-            e => if e.kind is .Exists { continue } else { fail io_problem(e) }
-        }
-        return move path
-    }
-    fail Problem { message: "cannot create a temporary index directory" }
-}
-
-priv fn remove_export(root: str) needs { std.sys.Fs } fails { Problem } {
-    std.sys.Fs.remove_tree(root) catch { e => fail io_problem(e) }
-}
-
-priv fn export_index() -> str needs { std.sys.Fs, std.sys.Process } fails { Problem } {
-    let root = export_directory()?
-    let _ = git(["checkout-index", "--all", "--prefix=$root/"]) catch {
+    batch: TraitBatch,
+    paths: [str],
+) -> Option<std.test.TempDir> needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Problem } {
+    if disk_matches_index(layout, batch, paths)? { return .None }
+    let project = checkout_root(batch.prefix)?
+    let tmp = std.test.TempDir.with_prefix("blood-rules") catch { e => fail io_problem(e) }
+    let _ = git(["-C", project, "checkout-index", "--all", "--prefix=${tmp.path()}/"]) catch {
         e => {
-            remove_export(root)?
+            tmp.close_quiet()
             fail e
         }
     }
-    root
+    .Some(move tmp)
+}
+
+priv fn close_copy(move copy: Option<std.test.TempDir>) needs { std.sys.Fs } fails { Problem } {
+    if move copy is .Some(tmp) { tmp.close() catch { e => fail io_problem(e) } }
 }

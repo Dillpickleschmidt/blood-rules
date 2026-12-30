@@ -58,7 +58,7 @@ priv fn file_messages(move review: Review, mut out: Vec<Diagnostic>) {
 
 priv fn check(
     scope: Scope,
-) -> Vec<Diagnostic> needs { std.sys.Process, std.sys.Fs, Parser } fails { Problem } {
+) -> Vec<Diagnostic> needs { std.sys.Process, std.sys.Fs, std.sys.Env, Parser } fails { Problem } {
     let change = changes(scope)?
     let files = if scope is .Staged {
         staged_files(change.index)?

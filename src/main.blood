@@ -44,9 +44,10 @@ priv fn info(args: [str]) -> Option<str> fails { Problem } {
     .None
 }
 
-priv fn run(
-    args: [str],
-) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, Parser } fails { Problem } {
+priv fn run(args: [str]) -> u8
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, Parser }
+    fails { Problem }
+{
     if info(args)? is .Some(text) { print_line(text)?; return 0 }
     if git(["rev-parse", "--show-prefix"])? != "\n" {
         fail Problem { message: "run blood-rules at the Git root" }

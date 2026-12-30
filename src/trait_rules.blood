@@ -12,7 +12,6 @@ priv struct TraitBatch {
 }
 
 priv struct TraitRun {
-    directory: str
     staged: bool
     layout: Layout
 }
@@ -70,10 +69,11 @@ priv fn trait_batches(reviews: [Review]) -> Map<str, TraitBatch> {
 priv fn verify_project(
     run: TraitRun,
     batch: TraitBatch,
+    directory: str,
     mut reviews: Vec<Review>,
 ) needs { std.sys.Process, std.sys.Fs, Parser } fails { Problem } {
-    let cwd = std.path.join(run.directory, project_name(batch.prefix))
-    let index = declarations(run.directory, batch.prefix, reviews)
+    let cwd = std.path.join(directory, project_name(batch.prefix))
+    let index = declarations(directory, batch.prefix, reviews)
     let results = query_impls(cwd, batch.targets.keys_view())?
     for result in results {
         let types = production_types(result, run, mut index)?
@@ -100,11 +100,15 @@ priv fn query_projects(
     batches: [TraitBatch],
     mut reviews: Vec<Review>,
     mut out: Vec<Diagnostic>,
-) needs { std.sys.Process, std.sys.Fs, Parser } {
+) needs { std.sys.Process, std.sys.Fs, std.sys.Env, Parser } fails { Problem } {
+    let paths = unstaged_paths(run.staged)?
     for batch in batches {
-        verify_project(run, batch, mut reviews) catch {
+        let copy = staged_copy(run.layout, batch, paths.view_of())?
+        let directory = if copy is .Some(tmp) { tmp.path() } else { "." }
+        verify_project(run, batch, directory, mut reviews) catch {
             e => out.push(gap(project_name(batch.prefix), e))
         }
+        close_copy(move copy)?
     }
 }
 
@@ -124,13 +128,10 @@ priv fn trait_checks(
     move layout: Layout,
     mut reviews: Vec<Review>,
     mut out: Vec<Diagnostic>,
-) needs { std.sys.Fs, std.sys.Process, Parser } fails { Problem } {
+) needs { std.sys.Fs, std.sys.Process, std.sys.Env, Parser } fails { Problem } {
     prepare_traits(change, mut layout, mut reviews)?
     let batches = trait_batches(reviews)
     if batches.is_empty() { return }
-    let dir = query_directory(change, layout)?
-
-    let run = TraitRun { directory: dir.clone(), staged: change.staged, layout }
-    query_projects(run, batches.values_view(), mut reviews, mut out)
-    if dir != "." { remove_export(dir)? }
+    let run = TraitRun { staged: change.staged, layout }
+    query_projects(run, batches.values_view(), mut reviews, mut out)?
 }
