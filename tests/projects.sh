@@ -86,6 +86,11 @@ echo 'library/pkg/extra/' >>.git/info/exclude
 TMPDIR="$tmp/scratch" check 1 --staged
 grep -F "$tmp/scratch/" "$CALLS" | grep -qF '/library --json show'
 
+echo 'Workspace { members: [".", "pkg/left", "pkg/right", "pkg/extra"] }' >library/workspace.blood
+git add library/workspace.blood
+check 2 --staged
+grep -q '^library coverage incomplete .*pkg/extra' "$tmp/out"
+
 git restore --staged --worktree library
 echo 'invalid input' >>utility/src/lib.blood
 cat >"$tmp/bin/blood" <<'SH'

@@ -36,10 +36,12 @@ priv fn untracked_directory(layout: Layout, prefix: str, path: str) -> bool fail
             return true
         }
     }
+    let relative = path.strip_prefix(prefix) ?? return false
+    let folder = project_name(relative)
     layout.workspaces.any { ws =>
         ws.prefix == prefix
             && ws.members.any { member =>
-                member.ends_with("*") && overlaps(path, "${ws.prefix}${directory(member)}")
+                member.starts_with(relative) || covers(member, folder)
             }
     }
 }
