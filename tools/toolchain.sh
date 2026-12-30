@@ -22,7 +22,7 @@ architecture() {
     local digest=4da31f48cc2dc969cf232aa2c87f689bb8029cabb8216953aed4f25d2b51c78a
     fetch "$url" bandage.tar.gz "$digest"
     if [[ ! bandage -nt bandage.tar.gz || ! -x bandage ]]; then
-        tar -xzf bandage.tar.gz bandage
+        tar --no-same-owner -xzf bandage.tar.gz bandage
         touch bandage
     fi
 }
