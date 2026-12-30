@@ -1,0 +1,173 @@
+/// List the blocking policies and give one action for each diagnostic.
+namespace rules
+
+priv struct Rule {
+    id: str
+    name: str
+    help: str
+}
+
+priv const PROMOTIONS: [Rule; 7] = [
+    Rule {
+        id: "B01",
+        name: "needless_clone",
+        help: "Remove the copy when a borrow is sufficient.",
+    },
+    Rule {
+        id: "B02",
+        name: "bool_param_flag",
+        help: "Use names or an enum to distinguish public flags.",
+    },
+    Rule {
+        id: "B03",
+        name: "unmarked_copy",
+        help: "Choose whether the type should support implicit copies.",
+    },
+    Rule {
+        id: "B04",
+        name: "large_copy_struct",
+        help: "Borrow large values or make ownership explicit.",
+    },
+    Rule {
+        id: "B05",
+        name: "banned_knob_name",
+        help: "Use the full Options suffix for configuration.",
+    },
+    Rule {
+        id: "B06",
+        name: "silent_try_discard",
+        help: "Handle or propagate the declared failure.",
+    },
+    Rule { id: "B07", name: "unused_pure_result", help: "Use the result or remove the call." },
+]
+
+priv const LOCAL: [Rule; 22] = [
+    Rule { id: "L01", name: "filename", help: "Use a lowercase snake_case filename." },
+    Rule {
+        id: "L02",
+        name: "namespace-header",
+        help: "Place one to five lines of /// prose above the namespace. Manifests are exempt.",
+    },
+    Rule {
+        id: "L03",
+        name: "test-file",
+        help: "Move test declarations into a file ending in _tests.blood.",
+    },
+    Rule {
+        id: "L04",
+        name: "assertion-intent",
+        help: "Explain the invariant above each assert. A single assertion in a test can use the test name.",
+    },
+    Rule {
+        id: "L05",
+        name: "entry-contract",
+        help: "Put simple caller obligations in requires on the free function.",
+    },
+    Rule {
+        id: "L06",
+        name: "enum-fallback",
+        help: "List the cases of a known closed enum. A payload such as .Some(_) is allowed.",
+    },
+    Rule {
+        id: "L07",
+        name: "unnecessary-vector",
+        help: "Use a slice for read-only access that needs no vector operations.",
+    },
+    Rule {
+        id: "L08",
+        name: "unnecessary-box",
+        help: "Borrow the value directly when every use is a view and the first is unconditional.",
+    },
+    Rule {
+        id: "L09",
+        name: "named-fields",
+        help: "Use a struct with named fields at function and storage boundaries. Local tuples are allowed.",
+    },
+    Rule {
+        id: "L10",
+        name: "private-flags",
+        help: "Group four or more private boolean parameters into a named type.",
+    },
+    Rule {
+        id: "L11",
+        name: "float-key",
+        help: "Use a stable key or explain how the code excludes NaN.",
+    },
+    Rule {
+        id: "L12",
+        name: "getter-name",
+        help: "Remove get_ from a read-only getter. Use get_view and get_cloned for explicit access.",
+    },
+    Rule {
+        id: "L13",
+        name: "conversion-receiver",
+        help: "Use move for into_, a read-only borrow for to_ and a borrow for as_.",
+    },
+    Rule {
+        id: "L14",
+        name: "standard-trait",
+        help: "Implement the matching standard trait so calls and operators agree.",
+    },
+    Rule {
+        id: "L15",
+        name: "derive-default",
+        help: "Derive Default when it produces the same field values.",
+    },
+    Rule {
+        id: "L16",
+        name: "single-implementation",
+        help: "Introduce a trait with two production types or use a method. A foreign type can have an Ext trait.",
+    },
+    Rule {
+        id: "L17",
+        name: "option-defaults",
+        help: "Set a default for each field of an all-public Options struct.",
+    },
+    Rule {
+        id: "L18",
+        name: "constructor-result",
+        help: "Return the constructed type directly or as the success value of a wrapper.",
+    },
+    Rule {
+        id: "L19",
+        name: "custom-deriver",
+        help: "Use existing derives or write the implementation directly.",
+    },
+    Rule {
+        id: "L20",
+        name: "errors-section",
+        help: "Describe failures under /// # Errors for public functions and documented private functions.",
+    },
+    Rule {
+        id: "L21",
+        name: "safety-section",
+        help: "State caller obligations under /// # Safety when the function needs std.Unsafe.",
+    },
+    Rule {
+        id: "L22",
+        name: "unsafe-block",
+        help: "Write a // SAFETY: explanation above a block that provides std.Unsafe.",
+    },
+]
+
+priv fn find_rule(rules: [Rule], name: str) -> Option<Rule> {
+    for rule in rules {
+        if rule.id == name || rule.name == name { return .Some(rule.clone()) }
+    }
+    .None
+}
+
+priv fn rule_named(name: str) -> Option<Rule> {
+    if find_rule(LOCAL, name) is .Some(rule) { return .Some(rule) }
+    find_rule(PROMOTIONS, name)
+}
+
+priv fn known_rule(id: str) -> bool {
+    let rule = rule_named(id) ?? return false
+    rule.id == id
+}
+
+priv fn explain(name: str) -> str fails { Problem } {
+    if rule_named(name) is .Some(rule) { return "${rule.id} ${rule.name}\n${rule.help}" }
+    fail Problem { message: "unknown rule '$name'" }
+}

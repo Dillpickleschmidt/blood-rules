@@ -1,0 +1,74 @@
+/// Verify tuple boundaries, private flags and collection key types.
+namespace rules
+
+test "a nested tuple produces one finding per boundary" provide { Parser } {
+    let source = """
+    namespace demo
+    struct Rows { values: Vec<(str, u64)> }
+    fn transform(data: Vec<((u64, str), u64)>) -> Option<(u64, u64)> { .None }
+    """
+    assert check_sample(source, "L09") == 3
+}
+
+test "allow local tuples, callback arguments and external signatures" provide { Parser } {
+    let source = """
+    namespace demo
+    fn use(cb: (u64, str) -> ()) {
+        let point: (u64, u64) = (1, 2)
+    }
+    extern service Bridge { fn pair(p: (u64, u64)) = "pair" }
+    impl Pair for Left { fn values(t: Left) -> (u64, u64) { (0, 1) } }
+    """
+    assert check_sample(source, "L09") == 0
+}
+
+test "only private flags count toward the private limit" provide { Parser } {
+    let source = """
+    namespace demo
+    struct Flags { a: bool, b: bool, c: bool, d: bool }
+    fn visible(a: bool, b: bool, c: bool, d: bool) {}
+    priv fn three(a: bool, b: bool, c: bool) {}
+    priv fn four(a: bool, b: bool, c: bool, d: bool) {}
+    priv trait Gate { fn run(t: Self, a: bool, b: bool, c: bool, d: bool) }
+    """
+    assert check_sample(source, "L10") == 2
+}
+
+test "the key participates in equality and the map value does not" provide { Parser } {
+    let source = """
+    namespace demo
+    @derive(Eq, Hash)
+    struct Key { value: f64 }
+    struct Tables {
+        by_key: Map<Key, u64>
+        by_value: Map<str, f64>
+        ordered: std.OrderedMap<f32, str>
+        seen: Set<Option<f64>>
+    }
+    """
+    assert check_sample(source, "L11") == 3
+}
+
+test "an annotated constructor produces only one finding" provide { Parser } {
+    let source = """
+    namespace demo
+    fn tables() {
+        let a = Map.new<f64, str>()
+        let b = std.OrderedMap.with_capacity<f32, str>(8)
+        let c = Map<f64, str>.new()
+        let d: Set<f64> = Set<f64>.new()
+        let e: std.Map<f32, str> = std.Map.new<f32, str>()
+    }
+    """
+    assert check_sample(source, "L11") == 5
+}
+
+test "custom equality and unrelated collection names are outside the key rule" provide { Parser } {
+    let source = """
+    namespace demo
+    struct Key { value: f64 }
+    struct Set<T> { key: T }
+    fn use(data: Map<Key, str>, other: Set<f64>, foreign: ext.Set<f64>) {}
+    """
+    assert check_sample(source, "L11") == 0
+}

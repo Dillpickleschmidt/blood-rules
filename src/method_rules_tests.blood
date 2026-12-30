@@ -1,0 +1,249 @@
+/// Verify L12, L13, and L14 method rules on positive and negative Blood examples.
+namespace rules
+
+test "L12 rejects get_ prefix on a read-only receiver getter" provide { Parser } {
+    let src = """
+        namespace demo
+        struct Config { port: u64 }
+        struct Wrap<T> { val: T }
+        pub fn Config.get_port(c: Config) -> u64 { c.port }
+        pub fn Config.get_fast(c: Config) -> u64 = c.port
+        pub fn Wrap.get_val<T>(w: Wrap<T>) -> T { w.val }
+        """
+    assert check_sample(src, "L12") == 3
+}
+
+test "L12 allows get_view and get_cloned with a read-only receiver" provide { Parser } {
+    let src = """
+        namespace demo
+        struct Cell { value: str }
+        pub fn Cell.get_view(c: Cell) -> view str { c.value }
+        pub fn Cell.get_cloned(c: Cell) -> str { c.value.clone() }
+        """
+    assert check_sample(src, "L12") == 0
+}
+
+test "L12 skips keyed lookups, mut receivers, move receivers, and free functions" provide {
+    Parser
+} {
+    let src = """
+        namespace demo
+        struct Table { count: u64 }
+        pub fn Table.get_entry(t: Table, key: str) -> u64 { t.count }
+        pub fn Table.get_or_init(mut t: Table) -> u64 { t.count }
+        pub fn Table.get_owned(move t: Table) -> u64 { t.count }
+        pub fn get_port(t: Table) -> u64 { t.count }
+        pub fn demo.util.get_port(t: Table) -> u64 { t.count }
+        """
+    assert check_sample(src, "L12") == 0
+}
+
+test "L12 checks trait methods with Self receiver and skips impl and service methods" provide {
+    Parser
+} {
+    let src = """
+        namespace demo
+        trait Source {
+            fn get_id(s: Self) -> u64;
+            fn get_view(s: Self) -> view str;
+            fn get_default() -> Self;
+        }
+        struct Item { id: u64 }
+        impl Source for Item {
+            fn get_id(s: Self) -> u64 { s.id }
+        }
+        service Store {
+            fn get_item(item: Item) -> u64
+        }
+        """
+    assert check_sample(src, "L12") == 1
+}
+
+test "L13 requires move receiver for into_ conversions including Copy types" provide { Parser } {
+    let src = """
+        namespace demo
+        @derive(Copy)
+        struct Flag { raw: u64 }
+        pub fn Flag.into_u64(f: Flag) -> u64 { f.raw }
+        pub fn Flag.into_mut(mut f: Flag) -> u64 { f.raw }
+        pub fn Flag.into_ok(move f: Flag) -> u64 { f.raw }
+        """
+    assert check_sample(src, "L13") == 2
+}
+
+test "L13 requires read-only borrow for to_ conversions" provide { Parser } {
+    let src = """
+        namespace demo
+        struct Bytes { len: u64 }
+        enum Error.Kind { Bad }
+        pub fn Bytes.to_str(b: Bytes) -> str { "" }
+        pub fn Bytes.to_str_range(b: Bytes, from: u64, to: u64) -> str { "" }
+        pub fn Bytes.to_bad_mut(mut b: Bytes) -> str { "" }
+        pub fn Bytes.to_bad_move(move b: Bytes) -> str { "" }
+        pub fn Error.Kind.to_label(mut k: Error.Kind) -> str { "" }
+        """
+    assert check_sample(src, "L13") == 3
+}
+
+test "L13 allows read-only and mutable borrows for as_ conversions and rejects move" provide {
+    Parser
+} {
+    let src = """
+        namespace demo
+        struct Buffer { len: u64 }
+        pub fn Buffer.as_bytes(b: Buffer) -> [u8] { [] }
+        pub fn Buffer.as_bytes_mut(mut b: Buffer) -> [u8] { [] }
+        pub fn Buffer.as_view(b: view Buffer) -> u64 { b.len }
+        pub fn Buffer.as_owned(move b: Buffer) -> u64 { b.len }
+        """
+    assert check_sample(src, "L13") == 1
+}
+
+test "L13 checks trait methods with Self receiver and skips impl blocks" provide { Parser } {
+    let src = """
+        namespace demo
+        trait Convert {
+            fn into_raw(s: Self) -> u64;
+            fn to_label(mut s: Self) -> str;
+            fn as_slice(move s: Self) -> [u8];
+            fn as_mut_slice(mut s: Self) -> [u8];
+        }
+        struct Data { raw: u64 }
+        impl Convert for Data {
+            fn into_raw(s: Self) -> u64 { s.raw }
+            fn to_label(mut s: Self) -> str { "" }
+            fn as_slice(move s: Self) -> [u8] { [] }
+            fn as_mut_slice(mut s: Self) -> [u8] { [] }
+        }
+        """
+    assert check_sample(src, "L13") == 3
+}
+
+test "L13 skips free functions and non-receiver companions" provide { Parser } {
+    let src = """
+        namespace demo
+        struct Packet { len: u64 }
+        pub fn demo.bytes.to_str(mut raw: Vec<u8>) -> str { "" }
+        pub fn into_u64(p: Packet) -> u64 { p.len }
+        pub fn Packet.as_const(move raw: u64) -> u64 { raw }
+        pub fn Packet.total(mut p: Packet) -> u64 { p.len }
+        """
+    assert check_sample(src, "L13") == 0
+}
+
+test "L14 flags standalone methods matching Blood 0.0.28 standard traits" provide { Parser } {
+    let src = """
+        namespace demo
+        struct Key { id: u64 }
+        pub fn Key.eq(a: Key, b: Key) -> bool { a.id == b.id }
+        pub fn Key.cmp(a: Key, b: Key) -> Ordering { Ordering.Equal }
+        pub fn Key.hash(v: Key) -> u64 { v.id }
+        pub fn Key.show(x: Key, mut s: str) { s.push("Key") }
+        pub fn Key.next(mut k: Key) -> Option<u64> { .None }
+        """
+    assert check_sample(src, "L14") == 5
+}
+
+test "L14 matches qualified std types, generic receiver types, unit show, and empty from" provide {
+    Parser
+} {
+    let src = """
+        namespace demo
+        struct Pair<T> { a: T, b: T }
+        pub fn demo.Pair.eq<T: std.Eq>(x: Pair<T>, y: demo.Pair<T>) -> bool { x.a == y.a }
+        pub fn Pair.cmp<T: std.Ord>(x: Pair<T>, y: Pair<T>) -> std.Ordering { std.Ordering.Equal }
+        pub fn Pair.show<T>(x: Pair<T>, mut s: str) -> () { s.push("Pair") }
+        pub fn Pair.next<T>(mut p: Pair<T>) -> std.Option<T> from {} { .None }
+        """
+    assert check_sample(src, "L14") == 4
+}
+
+test "L14 skips impl blocks, trait definitions, generators, and lending iterators" provide {
+    Parser
+} {
+    let src = """
+        namespace demo
+        trait CustomIter {
+            fn next(mut s: Self) -> Option<u64>;
+        }
+        struct Rng { state: u64 }
+        impl std.Eq for Rng {
+            fn eq(a: Self, b: Self) -> bool { a.state == b.state }
+        }
+        impl std.Iter<u64> for Rng {
+            fn next(mut r: Self) -> Option<u64> { .None }
+        }
+        pub fn Rng.next(mut r: Rng) -> u64 { r.state }
+        struct TimerHeap { top: u64 }
+        pub fn TimerHeap.next(h: TimerHeap) -> Option<u64> { .None }
+        struct Hits { pos: u64 }
+        pub fn Hits.next(mut h: Hits, data: [u8]) -> Option<u64> { .None }
+        struct ViewIter { data: Vec<u64> }
+        pub fn ViewIter.next(mut v: ViewIter) -> Option<view u64> from { v } { .None }
+        struct BareViewIter { data: Vec<u64> }
+        pub fn BareViewIter.next(mut v: BareViewIter) -> Option<view u64> { .None }
+        struct SliceIter { data: Vec<u8> }
+        pub fn SliceIter.next(mut s: SliceIter) -> Option<[u8]> { .None }
+        struct Tok { text: view str }
+        struct Lexer { src: str }
+        pub fn Lexer.next(mut l: Lexer) -> Option<Tok> { .None }
+        """
+    assert check_sample(src, "L14") == 0
+}
+
+test "L14 skips extra effects, failures, contracts, defaults, wrong borrows, and uncertain types" provide {
+    Parser
+} {
+    let src = """
+        namespace demo
+        struct Item { id: u64 }
+        struct Boxed<T> { val: T }
+        pub fn Item.eq(a: Item, b: Item) -> bool needs { std.Log } { true }
+        pub fn Item.eq(a: Item, b: Item) -> bool fails { Problem } { true }
+        pub fn Item.eq(a: Item, b: Item) -> bool requires a.id > 0 { true }
+        pub fn Item.eq(a: Item, b: Item) -> bool ensures { r => r } { true }
+        pub fn Item.eq(mut a: Item, b: Item) -> bool { true }
+        pub fn Item.eq(a: view Item, b: view Item) -> bool { true }
+        pub fn Item.eq(a: Item, b: u64) -> bool { true }
+        pub fn Item.eq(a: Item, b: Item = Item { id: 0 }) -> bool { true }
+        pub fn demo.Item.eq(a: Item, b: other.Item) -> bool { true }
+        pub fn Boxed.eq<T>(a: Boxed<T>, b: Boxed<u64>) -> bool { true }
+        pub fn Boxed.eq<T>(a: Boxed<T>, b: Boxed<T>) -> bool where T: std.Eq { true }
+        pub fn Item.cmp(a: Item, b: Item) -> std.sync.Ordering { .SeqCst }
+        pub fn Item.hash(v: Item, seed: u64) -> u64 { seed }
+        pub fn Item.hash(move v: Item) -> u64 { v.id }
+        pub fn Item.show(x: Item) -> str { "" }
+        pub fn Item.show(x: Item, s: str) {}
+        pub fn Item.show(x: Item, mut s: str) -> bool { true }
+        pub fn Item.next<T>(mut x: Item) -> Option<T> { .None }
+        pub fn demo.slice.eq(a: [u8], b: [u8]) -> bool { true }
+        """
+    assert check_sample(src, "L14") == 0
+}
+
+test "findings anchor at the fn_item declaration line and column" provide { Parser } {
+    let src = """
+namespace demo
+struct Widget { id: u64 }
+pub fn Widget.get_id(w: Widget) -> u64 { w.id }
+pub fn Widget.into_id(w: Widget) -> u64 { w.id }
+pub fn Widget.hash(w: Widget) -> u64 { w.id }
+"""
+    let tree = parse(src) catch {
+        Problem { .. } => {
+            // The fixture must parse cleanly to check coordinates.
+            assert false
+            return
+        }
+    }
+    let out: Vec<Finding> = []
+    check_methods(tree, mut out)
+    // All three method declarations produce one finding each.
+    assert out.len() == 3
+    // L12 anchors on line 3 column 1 at `pub fn Widget.get_id`.
+    assert out[0].rule == "L12" && out[0].line == 3 && out[0].col == 1
+    // L13 anchors on line 4 column 1 at `pub fn Widget.into_id`.
+    assert out[1].rule == "L13" && out[1].line == 4 && out[1].col == 1
+    // L14 anchors on line 5 column 1 at `pub fn Widget.hash`.
+    assert out[2].rule == "L14" && out[2].line == 5 && out[2].col == 1
+}

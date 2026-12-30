@@ -1,0 +1,152 @@
+/// Group packages by the workspace that the compiler checks from each root.
+namespace rules
+
+priv struct Workspace {
+    prefix: str
+    members: Vec<str>
+}
+
+struct PackageRoot {
+    prefix: str
+    source: str
+}
+
+struct Layout {
+    workspaces: Vec<Workspace> = []
+    packages: Vec<PackageRoot> = []
+}
+
+priv fn manifest_value(t: Tree, key: str) -> u64 {
+    let item = t.child(ROOT, "manifest_item")
+    for field in t.named(item, "field_initializer") {
+        if t.value(field, "name") == key { return t.field(field, "value") }
+    }
+    0
+}
+
+priv fn member_strings(t: Tree) -> Vec<str> fails { Problem } {
+    let list = t.child(manifest_value(t, "members"), "list_expr")
+    if list == 0 { fail Problem { message: "expected a Workspace with a members list" } }
+    let members: Vec<str> = []
+    for arg in t.code_children(list) {
+        let name = std.json.decode<str>(t.text(arg)) ?? fail Problem {
+            message: "unrecognized workspace member",
+        }
+        members.push(std.path.normalize(name))
+    }
+    members
+}
+
+priv fn package_source(t: Tree) -> str fails { Problem } {
+    let value = manifest_value(t, "src")
+    if value == 0 { return "" }
+    let src = std.json.decode<str>(t.text(value)) ?? fail Problem {
+        message: "expected a literal source directory"
+    }
+    let path = std.path.normalize(src)
+    if path == "." || path.is_empty() { return "" }
+    "$path/"
+}
+
+priv fn add_manifest(path: str, t: Tree, mut layout: Layout) fails { Problem } {
+    let prefix = directory(path)
+    if path == "${prefix}package.blood" {
+        let source = package_source(t) catch {
+            Problem { message } => fail Problem { message: "$path: $message" }
+        }
+        layout.packages.push(PackageRoot { prefix, source })
+        return
+    }
+    let members = member_strings(t) catch {
+        Problem { message } => fail Problem { message: "$path: $message" }
+    }
+    layout.workspaces.push(Workspace { prefix, members })
+}
+
+priv fn covers(pattern: str, relative: str) -> bool {
+    if pattern == relative { return true }
+    if !pattern.ends_with("*") { return false }
+    let prefix = directory(pattern)
+    if !relative.starts_with(prefix) { return false }
+    let rest = relative[prefix.len()..]
+    if rest.is_empty() || rest.starts_with(".") { return false }
+    if rest.contains("/.") { return false }
+    pattern.ends_with("**") || !rest.contains("/")
+}
+
+fn Workspace.includes(w: Workspace, pkg: PackageRoot) -> bool {
+    let folder = pkg.prefix
+    if !folder.starts_with(w.prefix) { return false }
+    let member = project_name(folder[w.prefix.len()..])
+    for pattern in w.members {
+        if covers(pattern, member) { return true }
+    }
+    false
+}
+
+fn Layout.enclosing(layout: Layout, path: str) -> Option<PackageRoot> {
+    let best: Option<PackageRoot> = .None
+    let size = 0u64
+    for pkg in layout.packages {
+        if pkg.prefix.len() < size || !path.starts_with(pkg.prefix) { continue }
+        size = pkg.prefix.len()
+        best = .Some(pkg.clone())
+    }
+    best
+}
+
+fn Layout.package(layout: Layout, path: str) -> Option<str> {
+    let pkg = layout.enclosing(path) ?? return .None
+    .Some(pkg.prefix)
+}
+
+priv fn in_source(pkg: PackageRoot, path: str) -> bool {
+    path[pkg.prefix.len()..].starts_with(pkg.source)
+}
+
+priv fn optional_root(layout: Layout, path: str) -> Option<str> fails { Problem } {
+    let pkg = layout.enclosing(path) ?? return .None
+    if !in_source(pkg, path) { return .None }
+    .Some(root_for(layout, pkg)?)
+}
+
+priv fn root_for(layout: Layout, pkg: PackageRoot) -> str fails { Problem } {
+    let owner: Option<str> = .None
+    for ws in layout.workspaces {
+        if !ws.includes(pkg) { continue }
+        if owner.is_some() {
+            fail Problem { message: "several workspaces list ${pkg.prefix}package.blood" }
+        }
+        owner = .Some(ws.prefix.clone())
+    }
+    owner ?? pkg.prefix.clone()
+}
+
+priv fn project_roots(layout: Layout) -> Vec<str> fails { Problem } {
+    let roots: Vec<str> = []
+    for ws in layout.workspaces { roots.push(ws.prefix.clone()) }
+    for pkg in layout.packages {
+        let root = root_for(layout, pkg)?
+        if !roots.contains(root) { roots.push(move root) }
+    }
+    roots.sort()
+    roots
+}
+
+priv fn coverage(layout: Layout, path: str) -> str fails { Problem } {
+    let .Some(pkg) = layout.enclosing(path) else {
+        fail Problem { message: "$path has no package.blood in this Git repository" }
+    }
+    let folder = pkg.prefix
+    if !in_source(pkg, path) {
+        fail Problem {
+            message: "$path is outside the source directory $folder${pkg.source} in ${folder}package.blood",
+        }
+    }
+    for ws in layout.workspaces {
+        if ws.prefix == folder && !ws.includes(pkg) {
+            fail Problem { message: "${folder}workspace.blood must list '.' to check $path" }
+        }
+    }
+    root_for(layout, pkg)?
+}

@@ -1,0 +1,115 @@
+/// Check entry comparisons and fallbacks on values with known enum types.
+namespace rules
+
+priv fn ungroup(t: Tree, expr: u64) -> u64 {
+    let id = expr
+    while t.kind(id) == "tuple_expr" && !t.has(id, ",") {
+        id = t.only_child(id) ?? break
+    }
+    id
+}
+
+priv fn parameter(t: Tree, params: [u64], id: u64) -> u64 {
+    let index = std.slice.find_index(params, { p => t.value(p, "name") == t.text(id) }) ?? return 0
+    params[index]
+}
+
+priv fn comparison_operator(op: str) -> bool {
+    match op {
+        "==" | "!=" | "<" | "<=" | ">" | ">=" => true
+        _ => false
+    }
+}
+
+priv fn direct_comparison(t: Tree, assertion: u64, params: [u64]) -> bool {
+    let expr = ungroup(t, t.code_children(assertion)[0])
+    if t.kind(expr) != "binary_expr" { return false }
+    let lhs = t.field(expr, "left")
+    let rhs = t.field(expr, "right")
+    let op = t.source[t.nodes[lhs].byte_end..t.nodes[rhs].byte_start].trim_view()
+    if !comparison_operator(op) { return false }
+    let a = ungroup(t, lhs)
+    let b = ungroup(t, rhs)
+    let left = operand(t, params, a)
+    let right = operand(t, params, b)
+    match (left, right) {
+        (.Input, .Input) | (.Input, .Literal) | (.Literal, .Input) => true
+        _ => false
+    }
+}
+
+@derive(Copy)
+priv enum Operand { Input, Literal, Other }
+
+priv fn operand(t: Tree, params: [u64], expr: u64) -> Operand {
+    if parameter(t, params, expr) != 0 { return .Input }
+    if literal(t, expr) { return .Literal }
+    .Other
+}
+
+priv fn entry_checks(t: Tree, i: u64, mut out: Vec<Finding>) {
+    let body = t.field(i, "body")
+    if t.kind(body) != "block" || t.parent(i) != ROOT { return }
+    if t.named(i, "identifier").len() != 1 { return }
+    let params = t.params(i)
+    for statement in t.code_children(body) {
+        let assertion = t.child(statement, "assert_expr")
+        if assertion == 0 { break }
+        if direct_comparison(t, assertion, params) {
+            out.push(t.nodes[assertion].issue("L05", "Put this entry comparison in requires."))
+        }
+    }
+}
+
+priv fn closed_enum(t: Tree, type_id: u64) -> bool {
+    if t.kind(type_id) != "type_path" { return false }
+    let name = t.head(type_id)
+    if t.declared("enum_item", name).is_some() { return true }
+    match name {
+        "Option" | "Result" | "Ordering" => !t.has_type(name)
+        "std.Option" | "std.Result" | "std.Ordering" => true
+        _ => false
+    }
+}
+
+priv fn binding_at(t: Tree, id: u64, block: u64) -> u64 {
+    let decl = t.owner(id, "let_statement")
+    if decl == 0 || t.owner(decl, "block") != block { return 0 }
+    if t.value(decl, "pattern") != t.text(id) { return 0 }
+    decl
+}
+
+priv fn matched_type(t: Tree, i: u64) -> u64 {
+    let name = t.value(i, "value")
+    let function = t.owner(i, "fn_item")
+    let block = t.owner(i, "block")
+    if block == 0 { return 0 }
+    let body = t.field(function, "body")
+    let binding = parameter(t, t.params(function), t.field(i, "value"))
+    if block != body { binding = 0 }
+    for j in block + 1..i {
+        if t.kind(j) != "identifier" || t.text(j) != name { continue }
+        binding = binding_at(t, j, block)
+        if binding == 0 { return 0 }
+    }
+    t.field(binding, "type")
+}
+
+priv fn fallback(t: Tree, i: u64, mut out: Vec<Finding>) {
+    for arm in t.named(i, "match_arm") {
+        if t.value(arm, "pattern") != "_" || t.field(arm, "guard") != 0 { continue }
+        if closed_enum(t, matched_type(t, i)) {
+            out.push(t.nodes[arm].issue("L06", "List the remaining enum variants explicitly."))
+        }
+    }
+}
+
+priv fn check_conditions(t: Tree, mut out: Vec<Finding>) {
+    for i in FIRST_CHILD..t.nodes.len() {
+        match t.kind(i) {
+            "fn_item" => entry_checks(t, i, mut out)
+            "match_expr" => fallback(t, i, mut out)
+            _ => {}
+        }
+    }
+}

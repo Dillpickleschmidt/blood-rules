@@ -1,0 +1,112 @@
+/// Read the exact bytes Git stored for each source file.
+namespace rules
+
+priv fn io_problem(e: std.sys.IoError) -> Problem {
+    Problem { message: "${e.path}: ${e.kind.message()}" }
+}
+
+priv fn git_command(args: [str]) -> std.sys.Command {
+    let cmd = std.sys.command("git")
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    cmd
+}
+
+priv fn git(args: [str]) -> str needs { std.sys.Process } fails { Problem } {
+    let out = std.sys.run_bytes(git_command(args), 0) catch {
+        e => fail io_problem(e)
+    }
+    if out.truncated || out.timed_out {
+        fail Problem { message: "git ${args[0]} returned incomplete output" }
+    }
+    if !(out.status is .Code { code: 0 }) {
+        let detail = std.text.from_utf8_lossy(out.stderr.view_of()).trim()
+        fail Problem { message: "git ${args[0]} failed (${out.status}) $detail" }
+    }
+    std.text.from_utf8_slice(out.stdout.view_of()) catch {
+        std.Malformed { at } => fail Problem {
+            message: "invalid UTF-8 in git ${args[0]} at byte $at",
+        }
+    }
+}
+
+priv fn read_more(mut child: std.sys.IoChild, mut buf: std.bytes.Bytes) fails { Problem } {
+    let n = child.read_stdout_some(mut buf) catch { e => fail io_problem(e) }
+    if n == 0 { fail Problem { message: "incomplete git cat-file response" } }
+}
+
+priv fn blob_size(line: str, oid: str) -> u64 fails { Problem } {
+    let parts = line.split(" ")
+    if parts.len() != 3 { fail Problem { message: "invalid Git reply for $oid" } }
+    if parts[0] != oid || parts[1] != "blob" {
+        fail Problem { message: "cannot read Git blob $oid" }
+    }
+    std.num.parse_u64(parts[2]) ?? fail Problem { message: "invalid Git blob size" }
+}
+
+priv fn header_end(mut child: std.sys.IoChild, mut buf: std.bytes.Bytes) -> u64 fails { Problem } {
+    let i = 0u64
+    loop {
+        if i == buf.len() { read_more(mut child, mut buf)? }
+        if buf.byte(i) == '\n' { return i }
+        i += 1
+    }
+}
+
+priv fn read_blob(
+    mut child: std.sys.IoChild,
+    oid: str,
+    mut buf: std.bytes.Bytes,
+) -> str fails { Problem } {
+    buf.clear()
+    child.write_all("$oid\n") catch { e => fail io_problem(e) }
+    let i = header_end(mut child, mut buf)?
+    let header = buf.to_str_range(0, i) ?? fail Problem { message: "invalid Git blob header" }
+    let end = i + 1 + blob_size(header, oid)?
+    while buf.len() <= end { read_more(mut child, mut buf)? }
+    if buf.byte(end) != '\n' { fail Problem { message: "truncated Git blob $oid" } }
+    buf.to_str_range(i + 1, end) ?? fail Problem { message: "invalid UTF-8 in Git blob $oid" }
+}
+
+priv fn blobs(ids: [str]) -> Map<str, str> needs { std.sys.Process } fails { Problem } {
+    let result: Map<str, str> = Map.new()
+    if ids.len == 0 { return result }
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .Inherit
+    let cmd = git_command(["cat-file", "--batch"])
+    let child = std.sys.spawn_io(cmd, options) catch { e => fail io_problem(e) }
+    let buf = std.bytes.Bytes.new()
+    // Drain each reply before writing the next ID. A full output pipe can block Git.
+    for oid in ids {
+        if result.contains(oid) { continue }
+        let value = read_blob(mut child, oid, mut buf) catch {
+            e => {
+                child.abort()
+                fail e
+            }
+        }
+        result.insert(oid.clone(), move value)
+    }
+    child.close_stdin()
+    let status = child.close_exit() catch { e => fail io_problem(e) }
+    if !(status is .Code { code: 0 }) {
+        fail Problem { message: "git cat-file failed ($status)" }
+    }
+    result
+}
+
+priv struct IndexEntry {
+    path: str
+    oid: str
+}
+
+priv fn index_entry(row: str) -> IndexEntry fails { Problem } {
+    let entry = std.text.split_once(row, "\t") ?? fail Problem {
+        message: "invalid Git index entry",
+    }
+    let data = entry.before.split(" ")
+    if data.len() != 3 { fail Problem { message: "invalid index entry for ${entry.after}" } }
+    if !data[0].starts_with("100") || data[2] != "0" {
+        fail Problem { message: "expected a regular index file at ${entry.after}" }
+    }
+    IndexEntry { path: entry.after.clone(), oid: data[1].clone() }
+}

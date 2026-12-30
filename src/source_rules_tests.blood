@@ -1,0 +1,128 @@
+/// Verify the source layout, assertion and contract rules on Blood syntax.
+namespace rules
+
+priv fn check_sample(text: str, id: str) -> u64 needs { Parser, std.test.Asserts } {
+    let t = parse(text.clone()) catch {
+        Problem { message } => {
+            std.test.assert_msg(false, message)
+            return 0
+        }
+    }
+    let count = 0u64
+    for f in local_rules("sample_tests.blood", t) {
+        if f.rule == id { count += 1 }
+    }
+    count
+}
+
+test "the namespace header can follow a license" {
+    provide { Parser } {
+        let text = "// SPDX-License-Identifier: MIT\n/// Inspect samples.\nnamespace demo\n"
+        assert check_sample(text, "L02") == 0
+    }
+}
+
+test "license and metadata lines do not describe a namespace" {
+    provide { Parser } {
+        for line in [
+            "SPDX-License-Identifier: MIT",
+            "Copyright 2026",
+            "COPYRIGHT",
+            "@internal",
+            "@license MIT",
+        ] {
+            assert check_sample("/// $line\nnamespace demo", "L02") == 1
+        }
+    }
+}
+
+test "a license can precede five lines of namespace documentation" {
+    provide { Parser } {
+        let text = "/// SPDX-License-Identifier: MIT\n/// A\n/// B\n/// C\n/// D\n/// E\nnamespace demo"
+        assert check_sample(text, "L02") == 0
+    }
+}
+
+test "a fenced diagram does not count as prose" {
+    provide { Parser } {
+        let text = "/// Inspect samples.\n/// ```\n/// a\n/// b\n/// c\n/// d\n/// e\n/// ```\nnamespace demo"
+        assert check_sample(text, "L02") == 0
+    }
+}
+
+test "a namespace needs prose" {
+    provide { Parser } {
+        // A license cannot describe a module.
+        assert check_sample("// License\nnamespace demo", "L02") == 1
+        // A blank header supplies no description.
+        assert check_sample("/// \nnamespace demo", "L02") == 1
+        // Move details to the associated declarations.
+        assert check_sample("/// A\n/// B\n/// C\n/// D\n/// E\n/// F\nnamespace demo", "L02") == 1
+    }
+}
+
+test "filenames stand apart from directory names" {
+    provide { Parser } {
+        let t = parse("/// Count samples.\nnamespace demo")?
+        // Names use lowercase words and single separators.
+        assert local_rules("MyDir/count_samples2.blood", t).is_empty()
+        // Initial uppercase letters break the naming convention.
+        assert local_rules("MyDir/Count.blood", t)[0].rule == "L01"
+        // A repeated separator contains an empty word.
+        assert local_rules("count__all.blood", t)[0].rule == "L01"
+    }
+}
+
+test "ordinary assertions need explanations unless the test name explains the only assertion" {
+    provide { Parser } {
+        // A test name can document one result.
+        assert check_sample("test \"it is empty\" { assert true }", "L04") == 0
+        // The runtime message only explains its own check.
+        assert check_sample(
+            "test \"bounds\" {\nassert true\nstd.test.assert_msg(false, \"upper\")\n}",
+            "L04",
+        ) == 1
+        // A trailing comment belongs to the preceding line.
+        assert check_sample("fn foo() {\nlet x = true // reason\nassert x\n}", "L04") == 1
+        // A comment can explain a production invariant.
+        assert check_sample("fn foo() {\n// No items remain.\nassert true\n}", "L04") == 0
+    }
+}
+
+test "document failures for callers and keep undocumented helpers concise" {
+    provide { Parser } {
+        // A bare fn is part of the public API.
+        assert check_sample("fn open() fails { Missing } {}", "L20") == 1
+        // A private helper can omit documentation.
+        assert check_sample("priv fn open() fails { Missing } {}", "L20") == 0
+        // A section title needs content of its own.
+        assert check_sample(
+            "/// # Errors\n/// # Notes\n/// More.\npriv fn open() fails { Missing } {}",
+            "L20",
+        ) == 1
+        // A documented result can explain the failure without repeating the error type.
+        assert check_sample(
+            "/// # Errors\n/// The file is missing.\npub fn load() -> Result<u64, Miss> { .Ok(1) }",
+            "L20",
+        ) == 0
+    }
+}
+
+test "document unsafe obligations separately from unsafe blocks" {
+    provide { Parser } {
+        // A function must tell the caller what it must guarantee.
+        assert check_sample("fn raw() needs { std.Unsafe } {}", "L21") == 1
+        // An unrelated capability with the same name is safe to ignore.
+        assert check_sample("fn raw() needs { app.Unsafe } {}", "L21") == 0
+        // A comment for the whole function cannot justify a specific block.
+        assert check_sample(
+            "/// # Safety\n/// Valid pointer.\nfn raw() { provide { std.Unsafe } {} }",
+            "L22",
+        ) == 1
+        // Each block has its own justification.
+        assert check_sample(
+            "fn raw() {\n// SAFETY: The buffer is live.\nprovide { std.Unsafe } {}\n}",
+            "L22",
+        ) == 0
+    }
+}

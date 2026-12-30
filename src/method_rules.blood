@@ -1,0 +1,70 @@
+/// Check getter names, conversions and methods that duplicate standard traits.
+namespace rules
+
+priv struct Method {
+    item: u64
+    owner: str
+    name: str
+    params: Vec<u64>
+}
+
+priv fn method(t: Tree, i: u64) -> Option<Method> {
+    let name = t.qualified(i)
+    let args = t.params(i)
+    let parent = t.parent(i)
+    if t.kind(parent) == "trait_item" {
+        return .Some(Method { item: i, owner: "Self", name, params: args })
+    }
+    if parent != ROOT { return .None }
+    let parts = std.text.rsplit_once(name, ".") ?? return .None
+    .Some(Method { item: i, owner: t.local_name(parts.before), name: parts.after, params: args })
+}
+
+priv fn receiver(t: Tree, m: Method) -> bool {
+    if m.params.is_empty() { return false }
+    let ty = t.field(m.params[0], "type")
+    let name = t.head(ty)
+    let base = name.strip_prefix("view ") ?? name.to_owned()
+    t.local_name(base) == m.owner
+}
+
+priv fn check_name(t: Tree, m: Method, mut out: Vec<Finding>) {
+    let first = m.params[0]
+    let read = !t.has(first, "mut") && !t.has(first, "move")
+    let name = m.name
+    if name.starts_with("get_") && read {
+        if name == "get_view" || name == "get_cloned" { return }
+        if m.params.len() == 1 {
+            out.push(t.nodes[m.item].issue("L12", "Remove get_ from this getter."))
+        }
+    }
+    let problem = conversion(t, first, name)
+    if !problem.is_empty() { out.push(t.nodes[m.item].issue("L13", problem)) }
+}
+
+priv fn conversion(t: Tree, first: u64, name: str) -> str {
+    let takes = t.has(first, "move")
+    if name.starts_with("into_") && !takes { return "Take the receiver by move for into_." }
+    if name.starts_with("as_") && takes { return "Borrow the receiver for as_." }
+    let read_only = !takes && !t.has(first, "mut")
+    if name.starts_with("to_") && !read_only {
+        return "Use a read-only receiver for to_."
+    }
+    ""
+}
+
+priv fn check_receiver(t: Tree, m: Method, mut out: Vec<Finding>) {
+    check_name(t, m, mut out)
+    if t.parent(m.item) == ROOT && standard_signature(t, m) {
+        out.push(t.nodes[m.item].issue("L14", "Implement the standard trait for ${m.name}."))
+    }
+}
+
+priv fn check_methods(t: Tree, mut out: Vec<Finding>) {
+    for i in FIRST_CHILD..t.nodes.len() {
+        if t.kind(i) != "fn_item" || t.external(i) { continue }
+        let .Some(m) = method(t, i) else { continue }
+        if m.name == "new" { constructor(t, m, mut out) }
+        if receiver(t, m) { check_receiver(t, m, mut out) }
+    }
+}

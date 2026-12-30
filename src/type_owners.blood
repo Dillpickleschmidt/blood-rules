@@ -1,0 +1,134 @@
+/// Resolve implementation sites to distinct type declarations in one project.
+namespace rules
+
+priv struct Declarations {
+    prefix: str
+    directory: str
+    files: Map<str, Vec<ImplSite>> = Map.new()
+    types: Map<str, str> = Map.new()
+}
+
+priv fn include_names(path: str, names: Symbols, mut index: Declarations) {
+    index.files.insert(path.clone(), names.impls.clone())
+    for name in names.types { index.types.insert(name.clone(), path.clone()) }
+}
+
+priv fn declarations(root: str, prefix: str, reviews: [Review]) -> Declarations {
+    let index = Declarations { prefix: prefix.clone(), directory: root.clone() }
+    for file in reviews {
+        if file.path.ends_with("_tests.blood") { continue }
+        if file.root is .Some(folder) && folder == prefix {
+            include_names(file.path, file.names, mut index)
+        }
+    }
+    index
+}
+
+priv fn load_names(
+    path: str,
+    mut index: Declarations,
+) needs { std.sys.Fs, Parser } fails { Problem } {
+    if index.files.contains(path) || path.ends_with("_tests.blood") { return }
+    if !source_path(path) {
+        fail Problem { message: "unexpected implementation path $path" }
+    }
+    let file = std.path.join(index.directory, path)
+    let source = working_source(file)?
+    let tree = source_tree(path, source.text)?
+    include_names(path, symbols(tree), mut index)
+}
+
+priv fn same_contract(site: ImplSite, name: str) -> bool {
+    site.contract == name || name.ends_with(".${site.contract}")
+}
+
+priv fn site_at(sites: [ImplSite], caller: Caller, name: str) -> ImplSite fails { Problem } {
+    let found: Option<ImplSite> = .None
+    for site in sites {
+        if caller.line < site.first || caller.line > site.last { continue }
+        if !same_contract(site, name) { continue }
+        if found.is_some() {
+            fail Problem { message: "ambiguous implementations at ${caller.file}:${caller.line}" }
+        }
+        found = .Some(site.clone())
+    }
+    found ?? fail Problem { message: "no implementation at ${caller.file}:${caller.line}" }
+}
+
+priv fn lookup_impl(
+    caller: Caller,
+    name: str,
+    mut index: Declarations,
+) -> ImplSite needs { std.sys.Fs, Parser } fails { Problem } {
+    let relative = caller.file.strip_prefix("./") ?? caller.file.clone()
+    let path = "${index.prefix}$relative"
+    load_names(path, mut index)?
+    let sites = index.files.get_view(path) ?? fail Problem {
+        message: "no implementations in $path",
+    }
+    site_at(sites.view_of(), caller, name)?
+}
+
+priv fn standard_type(name: str) -> bool {
+    match name {
+        "Option" | "Result" | "Map" | "Set" | "Box" | "Vec" | "Ordering" |
+            "NotFound" | "Malformed" | "Atomic" | "Shared" | "Mutex" => true
+        _ => false
+    }
+}
+
+priv fn type_name(site: ImplSite, index: Declarations) -> str fails { Problem } {
+    let name = site.target
+    if name.is_empty() {
+        fail Problem { message: "unsupported implementation type at line ${site.first}" }
+    }
+    let local = qualify(site.ns, name)
+    if index.types.contains(local) { return local }
+    if name.contains(".") { return name.clone() }
+    if standard_type(name) { "std.$name" } else { local }
+}
+
+priv fn find_owner(
+    site: ImplSite,
+    layout: Layout,
+    mut index: Declarations,
+) needs { std.sys.Process, std.sys.Fs, Parser } fails { Problem } {
+    let local = qualify(site.ns, site.target)
+    if site.target.starts_with("std.") || index.types.contains(local) { return }
+    let tail = std.text.rsplit_once(site.target, ".") ?? std.text.Pair {
+        before: "",
+        after: site.target.clone(),
+    }
+    let paths = git(["grep", "--cached", "-lzF", "-e", tail.after, "--", "*.blood"])?
+    for path in paths.split("\0") {
+        if path.is_empty() || !path.starts_with(index.prefix) { continue }
+        let owner = optional_root(layout, path)? ?? continue
+        if owner == index.prefix { load_names(path, mut index)? }
+    }
+}
+
+priv fn extends_foreign(types: Set<str>, path: str, layout: Layout, index: Declarations) -> bool {
+    if types.len() != 1 { return false }
+    let name = types.items_view()[0]
+    let home = layout.package(path) ?? return false
+    if name.starts_with("std.") { return true }
+    let .Some(file) = index.types.get_view(name) else { return false }
+    let .Some(owner) = layout.package(file) else { return false }
+    owner != home
+}
+
+priv fn production_types(
+    result: Implementations,
+    run: TraitRun,
+    mut index: Declarations,
+) -> Set<str> needs { std.sys.Process, std.sys.Fs, Parser } fails { Problem } {
+    let types = Set.new<str>()
+    let extension = run.staged && result.target.ends_with("Ext")
+    for caller in result.callers {
+        if caller.file.ends_with("_tests.blood") { continue }
+        let site = lookup_impl(caller, result.target, mut index)?
+        if extension { find_owner(site, run.layout, mut index)? }
+        let _ = types.insert(type_name(site, index)?)
+    }
+    types
+}

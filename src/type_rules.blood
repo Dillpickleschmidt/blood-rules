@@ -1,0 +1,81 @@
+/// Check the shape of data that crosses a function or storage boundary.
+namespace rules
+
+fn Tree.external(t: Tree, i: u64) -> bool {
+    let parent = t.parent(i)
+    match t.kind(parent) {
+        "impl_item" | "layer_item" => return true
+        "service_item" => return t.has(parent, "extern")
+        _ => {}
+    }
+    for attr in t.named(i, "attribute") {
+        match t.qualified(attr) {
+            "export" | "c_fn" | "indirect" | "objc" | "objc_block" | "objc_class" | "objc_super" => return true
+            _ => {}
+        }
+    }
+    false
+}
+
+priv fn check_tuple(t: Tree, ty: u64, mut out: Vec<Finding>) {
+    if ty == 0 { return }
+    for i in ty..t.nodes[ty].limit {
+        if t.kind(i) == "tuple_type" && t.has(i, ",") {
+            out.push(t.nodes[i].issue("L09", "Use a struct with named fields at this boundary."))
+            return
+        }
+    }
+}
+
+priv fn is_bool(t: Tree, ty: u64) -> bool {
+    match t.kind(ty) {
+        "scalar_type" => t.text(ty) == "bool"
+        "view_type" => t.text(t.child(ty, "scalar_type")) == "bool"
+        "tuple_type" => {
+            if t.has(ty, ",") { return false }
+            let inner = t.only_child(ty) ?? return false
+            is_bool(t, inner)
+        }
+        _ => false
+    }
+}
+
+fn Tree.hidden(t: Tree, i: u64) -> bool {
+    let visibility = t.child(i, "visibility")
+    if visibility != 0 { return t.text(visibility) == "priv" }
+    let parent = t.parent(i)
+    if parent == ROOT { return false }
+    t.text(t.child(parent, "visibility")) == "priv"
+}
+
+priv fn signature(t: Tree, i: u64, mut out: Vec<Finding>) {
+    if t.external(i) { return }
+    let count = 0u64
+    for p in t.params(i) {
+        let ty = t.field(p, "type")
+        check_tuple(t, ty, mut out)
+        if is_bool(t, ty) { count += 1 }
+    }
+    check_tuple(t, t.field(i, "return"), mut out)
+    if count > 3 && t.hidden(i) {
+        out.push(t.nodes[i].issue("L10", "Group these boolean parameters in a named type."))
+    }
+}
+
+priv fn check_types(t: Tree, mut out: Vec<Finding>) {
+    for i in FIRST_CHILD..t.nodes.len() {
+        match t.kind(i) {
+            "fn_item" => signature(t, i, mut out)
+            "field" => if t.kind(t.parent(i)) == "struct_item" {
+                check_tuple(t, t.field(i, "type"), mut out)
+            }
+            "type_arguments" => check_keys(t, i, mut out)
+            _ => {}
+        }
+    }
+}
+
+priv fn borrowed(t: Tree, p: u64) -> bool {
+    if t.field(p, "default") != 0 { return false }
+    !std.slice.any(["...", "mut", "move", "view"], { mode => t.has(p, mode) })
+}

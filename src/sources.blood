@@ -1,0 +1,139 @@
+/// Select staged Git blobs or working files and record the old versions of changed files.
+namespace rules
+
+priv enum Scope {
+    Working
+    Staged
+    Base(str)
+}
+
+priv struct Source {
+    path: str
+    text: str
+}
+
+priv struct Changes {
+    paths: Set<str>
+    before: Map<str, str>
+    staged: bool
+    initial: bool
+    index: Map<str, str>
+}
+
+priv fn comparison(scope: Scope) -> str needs { std.sys.Process } fails { Problem } {
+    match scope {
+        .Staged => "--cached"
+        .Working => git(["rev-parse", "--revs-only", "HEAD"])?.trim()
+        .Base(name) => {
+            let rev = git(["rev-parse", "--verify", "--end-of-options", "$name^{commit}"])?.trim()
+            git(["merge-base", "HEAD", rev])?.trim()
+        }
+    }
+}
+
+priv fn record_change(meta: [str], path: str, scope: Scope, mut change: Changes) fails { Problem } {
+    if meta.len != 5 || path.is_empty() { fail Problem { message: "invalid Git change for $path" } }
+    if meta[4] == "U" { fail Problem { message: "unmerged file $path" } }
+    let _ = change.paths.insert(path.clone())
+    if meta[0].starts_with(":100") { change.before.insert(path.clone(), meta[2].clone()) }
+    if scope is .Staged && meta[1].starts_with("100") {
+        change.index.insert(path.clone(), meta[3].clone())
+    }
+}
+
+priv fn changes(scope: Scope) -> Changes needs { std.sys.Process } fails { Problem } {
+    let from = comparison(scope)?
+    let change = Changes {
+        paths: Set.new(),
+        before: Map.new(),
+        staged: scope is .Staged,
+        initial: from.is_empty(),
+        index: Map.new(),
+    }
+    if from.is_empty() { return change }
+    let raw = git([
+        "diff", "--raw", "-z", "--no-abbrev", "--no-ext-diff", "--no-renames",
+        "--no-color", from, "--", "*.blood"
+    ])?
+    let fields = raw.split("\0")
+    let i = 0u64
+    while i + 1 < fields.len() {
+        record_change(fields[i].split(" "), fields[i + 1], scope, mut change)?
+        i += 2
+    }
+    change
+}
+
+priv fn staged_files(
+    index: Map<str, str>,
+) -> Vec<Source> needs { std.sys.Process } fails { Problem } {
+    let objects = blobs(index.values_view())?
+    let files: Vec<Source> = []
+    for path in index.keys_view() {
+        let oid = index.get_view(path) ?? fail Problem { message: "missing Git ID for $path" }
+        let text = objects.get_cloned(oid) ?? fail Problem { message: "missing Git data for $path" }
+        files.push(Source { path: path.clone(), text })
+    }
+    files
+}
+
+priv fn stat_at(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { Problem } {
+    let info = std.sys.Fs.lstat(path) catch {
+        e => if e.kind is .NotFound || e.kind is .NotDir {
+            return .None
+        } else {
+            fail io_problem(e)
+        }
+    }
+    .Some(info)
+}
+
+priv fn regular(path: str, mut dirs: Set<str>) -> bool needs { std.sys.Fs } fails { Problem } {
+    for i in 0..path.len() {
+        if path.byte(i) != '/' || dirs.contains(path[0..i]) { continue }
+        let parent = stat_at(path[0..i])? ?? return false
+        if !(parent.kind is .Dir) { return false }
+        let _ = dirs.insert(path[0..i].clone())
+    }
+    let stat = stat_at(path)? ?? return false
+    stat.kind is .File
+}
+
+priv fn working_files(
+    mut change: Changes,
+) -> Vec<Source> needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let paths = git([
+        "ls-files",
+        "-t",
+        "-z",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "--",
+        "*.blood",
+    ])?
+    let files: Vec<Source> = []
+    let dirs: Set<str> = Set.new()
+    for entry in paths.split("\0") {
+        if entry.is_empty() { continue }
+        let path = entry[2..].clone()
+        if entry.starts_with("M ") { fail Problem { message: "unmerged file $path" } }
+        if !regular(path, mut dirs)? { continue }
+        if entry.starts_with("? ") { let _ = change.paths.insert(path.clone()) }
+        files.push(working_source(path)?)
+    }
+    files
+}
+
+priv fn working_source(path: str) -> Source needs { std.sys.Fs } fails { Problem } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, std.u32.MAX.to_u64()) catch {
+        e => fail io_problem(e)
+    }
+    let text = bytes.to_str() ?? fail Problem { message: "invalid UTF-8 in $path" }
+    Source { path: path.clone(), text }
+}
+
+priv fn directory(path: str) -> str {
+    let parent = std.path.parent(path) ?? ""
+    if parent.is_empty() { "" } else { "$parent/" }
+}

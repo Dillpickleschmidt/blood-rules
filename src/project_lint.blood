@@ -1,0 +1,87 @@
+/// Keep compiler messages and exceptions relative to the repository root.
+namespace rules
+
+priv fn gap(path: str, e: Problem) -> Diagnostic {
+    let finding = Finding { rule: "coverage", message: e.message.clone(), line: 0, col: 0 }
+    Diagnostic { path: path.clone(), finding, severity: "incomplete" }
+}
+
+priv fn assign_roots(layout: Layout, mut reviews: Vec<Review>, mut out: Vec<Diagnostic>) {
+    for file in mut reviews {
+        if manifest(file.path) { continue }
+        let root = try coverage(layout, file.path)
+        match root {
+            .Ok(path) => file.root = .Some(path)
+            .Err(e) => out.push(gap(file.path, e))
+        }
+    }
+}
+
+priv fn compiler_location(prefix: str, mut d: Diagnostic) {
+    if !d.path.is_empty() {
+        d.path = "$prefix${d.path}"
+        return
+    }
+    d.path = project_name(prefix)
+    for line in d.finding.message.lines() {
+        let text = line.trim_view()
+        if !text.starts_with("--> ") { continue }
+        let col = std.text.rsplit_once(text[4..], ":") ?? return
+        let row = std.text.rsplit_once(col.before, ":") ?? return
+        let number = std.num.parse_u64(row.after) ?? return
+        let offset = std.num.parse_u64(col.after) ?? return
+        let file = row.before.strip_prefix("./") ?? row.before.clone()
+        d.path = "$prefix$file"
+        d.finding.line = number
+        d.finding.col = offset
+        return
+    }
+}
+
+priv fn attach_promotions(prefix: str, mut result: Native, mut reviews: Vec<Review>) {
+    for file in mut reviews {
+        let root = file.root ?? continue
+        if root != prefix { continue }
+        file.linted = result.complete
+        let relative = file.path[prefix.len()..]
+        let items = result.promoted.remove(relative) ?? continue
+        file.findings.append_move(move items)
+    }
+}
+
+priv fn append_native(
+    prefix: str,
+    move result: Native,
+    mut reviews: Vec<Review>,
+    mut out: Vec<Diagnostic>,
+) {
+    attach_promotions(prefix, mut result, mut reviews)
+    let Native { messages, promoted, .. } = result
+    for diagnostic in move messages {
+        compiler_location(prefix, mut diagnostic)
+        out.push(move diagnostic)
+    }
+    for pair in promoted.into_entries() {
+        for f in pair.1 {
+            out.push(Diagnostic { path: "$prefix${pair.0}", finding: f.clone() })
+        }
+    }
+}
+
+priv fn lint_projects(
+    layout: Layout,
+    mut reviews: Vec<Review>,
+    mut out: Vec<Diagnostic>,
+) needs { std.sys.Process } fails { Problem } {
+    for prefix in project_roots(layout)? {
+        let result = try native_lint(prefix)
+        match result {
+            .Ok(report) => append_native(prefix, move report, mut reviews, mut out)
+            .Err(e) => out.push(gap(project_name(prefix), e))
+        }
+    }
+}
+
+priv fn project_name(prefix: str) -> str {
+    prefix.strip_suffix("/") ?? "."
+}

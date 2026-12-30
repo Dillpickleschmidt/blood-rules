@@ -1,0 +1,48 @@
+/// Read the prose that documents a namespace or function.
+namespace rules
+
+priv struct Documentation {
+    declared: bool = false
+    lines: Vec<str> = []
+}
+
+priv fn description(line: str) -> bool {
+    if line.is_empty() || line.starts_with("@") { return false }
+    if line.starts_with("SPDX-") { return false }
+    !std.text.ascii_lower_str(line).starts_with("copyright")
+}
+
+priv fn doc_start(t: Tree, end: u64) -> u64 {
+    let first = end
+    while first > FIRST_CHILD && comment(t.kind(first - 1)) { first -= 1 }
+    first
+}
+
+priv fn documentation(t: Tree, end: u64) -> Documentation {
+    let docs = Documentation {}
+    let fenced = false
+    for i in doc_start(t, end)..end {
+        if t.kind(i) != "doc_comment" { continue }
+        docs.declared = true
+        let line = t.text(i)[3..].trim_view()
+        if line.starts_with("```") {
+            fenced = !fenced
+        } else if !fenced && description(line) {
+            docs.lines.push(line.to_owned())
+        }
+    }
+    docs
+}
+
+priv fn documents(docs: Documentation, heading: str) -> bool {
+    let inside = false
+    for line in docs.lines {
+        if line.starts_with("#") {
+            inside = line == heading
+        }
+        else if inside {
+            return true
+        }
+    }
+    false
+}

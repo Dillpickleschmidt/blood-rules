@@ -1,0 +1,240 @@
+/// Parse Blood source into a flat preorder syntax tree.
+namespace rules
+
+const ROOT: u64 = 1
+const FIRST_CHILD: u64 = ROOT + 1
+
+const FLAG_NAMED: u8 = 1
+const FLAG_ERROR: u8 = 2
+const FLAG_MISSING: u8 = 4
+const FLAG_HAS_ERROR: u8 = 8
+
+const LABEL_KIND: u32 = 0
+const LABEL_FIELD: u32 = 1
+
+@repr(transparent)
+@derive(Copy)
+priv struct ParseHandle {
+    priv raw: u64
+}
+
+@repr(C)
+@derive(Copy)
+priv struct RawNode {
+    byte_start: u64 = 0
+    byte_end: u64 = 0
+    line: u64 = 0
+    byte_column: u64 = 0
+    last_line: u64 = 0
+    size: u64 = 0
+    kind_id: u32 = 0
+    field_id: u32 = 0
+    flags: u8 = 0
+}
+
+extern service Parser {
+    fn open(source: [u8]) -> Option<ParseHandle> = "br_open"
+    fn step(handle: ParseHandle, mut out: RawNode) -> i32 = "br_next"
+    fn close(handle: ParseHandle) = "br_close"
+    fn label(handle: ParseHandle, table: u32, id: u32, mut out: [u8]) -> u64 = "br_label"
+}
+
+@derive(Copy)
+struct Node {
+    byte_start: u64 = 0
+    byte_end: u64 = 0
+    line: u64 = 0
+    byte_column: u64 = 0
+    last_line: u64 = 0
+    parent: u64 = 0
+    limit: u64 = 0
+    named: bool = false
+    priv kind_id: u16 = 0
+    priv field_id: u16 = 0
+}
+
+struct Tree {
+    source: str
+    nodes: Vec<Node>
+    priv kinds: Vec<str>
+    priv fields: Vec<str>
+}
+
+fn Tree.kind(t: Tree, i: u64) -> view str {
+    t.kinds[t.nodes[i].kind_id.to_u64()]
+}
+
+fn Tree.text(t: Tree, i: u64) -> view str {
+    let n = t.nodes[i]
+    t.source[n.byte_start..n.byte_end]
+}
+
+fn Tree.field(t: Tree, i: u64, name: str) -> u64 {
+    let end = t.nodes[i].limit
+    let c = i + 1
+    while c < end {
+        let fid = t.nodes[c].field_id.to_u64()
+        if fid != 0 && t.fields[fid] == name {
+            return c
+        }
+        c = t.nodes[c].limit
+    }
+    0
+}
+
+fn Tree.code_children(t: Tree, i: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let end = t.nodes[i].limit
+    let c = i + 1
+    while c < end {
+        let node = t.nodes[c]
+        if node.named && !comment(t.kind(c)) {
+            out.push(c)
+        }
+        c = node.limit
+    }
+    out
+}
+
+fn Tree.only_child(t: Tree, i: u64) -> Option<u64> {
+    let children = t.code_children(i)
+    if children.len() == 1 { .Some(children[0]) } else { .None }
+}
+
+fn Tree.parent(t: Tree, i: u64) -> u64 {
+    t.nodes[i].parent
+}
+
+fn Tree.has(t: Tree, i: u64, kind: str) -> bool {
+    t.child(i, kind) != 0
+}
+
+fn Tree.child(t: Tree, i: u64, kind: str) -> u64 {
+    let end = t.nodes[i].limit
+    let c = i + 1
+    while c < end {
+        if t.kind(c) == kind {
+            return c
+        }
+        c = t.nodes[c].limit
+    }
+    0
+}
+
+/// # Errors
+///
+/// Fails with `Problem` when the source has syntax errors, exceeds the parser size limit,
+/// or cannot be parsed by the native runtime.
+fn parse(move source: str) -> Tree needs { Parser } fails { Problem } {
+    if source.len() > std.u32.MAX.to_u64() {
+        fail Problem { message: "source exceeds parser size limit" }
+    }
+
+    let .Some(handle) = Parser.open(source) else {
+        fail Problem { message: "parser failed to open source" }
+    }
+    defer Parser.close(handle)
+    read_tree(handle, move source)?
+}
+
+priv struct Labels {
+    table: u32
+    names: Vec<str> = [""]
+    buffer: Vec<u8> = Vec.filled(64, 0)
+}
+
+priv fn read_tree(
+    handle: ParseHandle,
+    move source: str,
+) -> Tree needs { Parser } fails { Problem } {
+    let nodes: Vec<Node> = [Node {}]
+    let kinds = Labels { table: LABEL_KIND }
+    let fields = Labels { table: LABEL_FIELD }
+    let raw = RawNode {}
+    let root_has_error = false
+    while Parser.step(handle, mut raw) != 0 {
+        if nodes.len() == ROOT { root_has_error = (raw.flags & FLAG_HAS_ERROR) != 0 }
+        validate_node(handle, raw, mut kinds)?
+        remember_label(handle, raw.kind_id, mut kinds)?
+        if raw.field_id != 0 { remember_label(handle, raw.field_id, mut fields)? }
+        nodes.push(tree_node(raw, nodes))
+    }
+    if root_has_error { fail Problem { message: "syntax error at 1:1" } }
+    if nodes.len() == ROOT { fail Problem { message: "parser returned an empty syntax tree" } }
+    if nodes[ROOT].limit != nodes.len() { fail Problem { message: "incomplete syntax tree" } }
+    Tree { source, nodes, kinds: kinds.names, fields: fields.names }
+}
+
+priv fn validate_node(
+    handle: ParseHandle,
+    raw: RawNode,
+    mut kinds: Labels,
+) needs { Parser } fails { Problem } {
+    if (raw.flags & FLAG_ERROR) != 0 {
+        fail Problem { message: "syntax error at ${raw.line}:${raw.byte_column}" }
+    }
+    if (raw.flags & FLAG_MISSING) != 0 {
+        let expected = fetch_label(handle, raw.kind_id, mut kinds)?
+        fail Problem {
+            message: "syntax error at ${raw.line}:${raw.byte_column}: missing $expected",
+        }
+    }
+}
+
+priv fn tree_node(raw: RawNode, nodes: [Node]) -> Node {
+    let parent = nodes.len - 1
+    while parent != 0 && nodes[parent].limit <= nodes.len { parent = nodes[parent].parent }
+    Node {
+        byte_start: raw.byte_start
+        byte_end: raw.byte_end
+        line: raw.line
+        byte_column: raw.byte_column
+        last_line: raw.last_line
+        parent
+        limit: nodes.len + raw.size
+        named: (raw.flags & FLAG_NAMED) != 0
+        kind_id: raw.kind_id.to_u16()
+        field_id: raw.field_id.to_u16()
+    }
+}
+
+priv fn remember_label(
+    handle: ParseHandle,
+    id: u32,
+    mut labels: Labels,
+) needs { Parser } fails { Problem } {
+    let slot = id.to_u64()
+    let needed = slot + 1
+    if labels.names.len() < needed {
+        labels.names.reserve(needed - labels.names.len())
+        while labels.names.len() < needed { labels.names.push("") }
+    }
+    if labels.names[slot].is_empty() {
+        let name = fetch_label(handle, id, mut labels)?
+        labels.names[slot] = move name
+    }
+}
+
+priv fn fetch_label(
+    handle: ParseHandle,
+    id: u32,
+    mut labels: Labels,
+) -> str needs { Parser } fails { Problem } {
+    let needed = Parser.label(handle, labels.table, id, mut labels.buffer)
+    if needed == 0 {
+        fail Problem { message: "parser returned an unknown grammar label" }
+    }
+    if needed > labels.buffer.len() {
+        labels.buffer.resize_u8(needed, 0)
+        let second = Parser.label(handle, labels.table, id, mut labels.buffer)
+        if second != needed {
+            fail Problem { message: "parser label length changed between reads" }
+        }
+    }
+    let slice = labels.buffer[0..needed]
+    try {
+        std.text.from_utf8_slice(slice)?
+    } catch {
+        std.Malformed { .. } => fail Problem { message: "parser returned invalid UTF-8 label" }
+    }
+}

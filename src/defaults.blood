@@ -1,0 +1,83 @@
+/// Match simple default values against the declaration that would supply them.
+namespace rules
+
+priv fn default_value(t: Tree, ty: u64, value: str) -> bool {
+    match value {
+        "std.Default.default()" | "Default.default()" => return true
+        _ => {}
+    }
+    let name = t.head(ty)
+    let numeric = value.strip_suffix(name) ?? value.clone()
+    match name {
+        "bool" => value == "false"
+        "str" => value == "\"\""
+        "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" => numeric == "0"
+        "f32" | "f64" => numeric == "0.0"
+        "()" => value == "()"
+        "Option" | "std.Option" => value == ".None"
+        "Vec" | "std.Vec" => value == "[]"
+        _ => false
+    }
+}
+
+priv fn same_field(t: Tree, item: u64, value: u64) -> bool {
+    let initial = t.field(item, "default")
+    if value == 0 { return initial != 0 }
+    let text = t.text(value)
+    if initial == 0 { return default_value(t, t.field(item, "type"), text) }
+    literal(t, value) && t.text(initial) == text
+}
+
+priv fn supplied_values(t: Tree, expr: u64) -> Option<Map<str, u64>> {
+    let values: Map<str, u64> = Map.new()
+    for init in t.named(expr, "field_initializer") {
+        let value = t.field(init, "value")
+        if value == 0 { return .None }
+        values.insert(t.value(init, "name").to_owned(), value)
+    }
+    .Some(move values)
+}
+
+priv fn record_default(t: Tree, item: u64, expr: u64) -> bool {
+    if t.kind(expr) != "construct_expr" || t.has(expr, "spread") { return false }
+    let values = supplied_values(t, expr) ?? return false
+    for field in t.named(item, "field") {
+        let value = values.remove(t.value(field, "name")) ?? 0
+        if !same_field(t, field, value) { return false }
+    }
+    values.is_empty()
+}
+
+priv fn default_expr(t: Tree, i: u64) -> u64 {
+    if t.has(i, "type_parameters") { return 0 }
+    let f = t.child(i, "fn_item")
+    let body = t.field(f, "body")
+    if t.kind(body) != "block" { return 0 }
+    let statement = t.only_child(body) ?? return 0
+    t.only_child(statement) ?? 0
+}
+
+priv fn derive_matches(t: Tree, i: u64) -> bool {
+    if !t.standard(t.field(i, "trait"), "Default") { return false }
+    let expr = default_expr(t, i)
+    if expr == 0 { return false }
+    let item = t.declared("struct_item", t.value(i, "type")) ?? return false
+    if t.has(item, "linear") || t.has(item, "type_parameters") { return false }
+    record_default(t, item, expr)
+}
+
+priv fn literal(t: Tree, expr: u64) -> bool {
+    match t.kind(expr) {
+        "unary_expr" => t.has(expr, "-") && t.has(t.child(expr, "primary"), "number")
+        "primary" => t.code_children(expr).any { part => literal_part(t, part) }
+        _ => false
+    }
+}
+
+priv fn literal_part(t: Tree, part: u64) -> bool {
+    match t.kind(part) {
+        "number" | "boolean" | "char" | "raw_string" => true
+        "string" => !t.has(part, "interpolation_name") && !t.has(part, "interpolation_expression")
+        _ => false
+    }
+}

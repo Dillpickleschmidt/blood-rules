@@ -1,0 +1,112 @@
+/// Check syntax navigation and locations in the source text.
+namespace rules
+
+test "find declarations through comments and keep tokens for direct lookup" {
+    let source = "/// Add values.\nnamespace demo\n\npub fn add(a: u64, b: u64) -> u64 {\n    // Sum.\n    a + b\n}\n"
+    provide { Parser } {
+        let t = parse(move source)?
+        let items = t.code_children(ROOT)
+        // A namespace header must not shift the declarations.
+        assert items.len() == 2 && t.kind(items[0]) == "namespace_item"
+        let function = items[1]
+        // Resolve the function name without scanning its parameters.
+        assert t.text(t.field(function, "name")) == "add"
+        // The span must cover the closing brace.
+        assert t.nodes[function].line == 4 && t.nodes[function].last_line == 7
+        // A rule can inspect an operator even when the grammar gives it no name.
+        assert t.text(t.child(function, "->")) == "->"
+        let body = t.field(function, "body")
+        // Rules that check intent need the raw comment.
+        assert t.has(body, "line_comment")
+        // A comment must not count as a statement.
+        assert t.only_child(body) is .Some(statement) && t.kind(statement) == "statement"
+    }
+}
+
+test "a missing child cannot return the file or a declaration from the file" {
+    provide { Parser } {
+        let t = parse("namespace demo\nfn f() {}")?
+        let f = t.child(ROOT, "fn_item")
+        let missing = t.field(f, "return")
+        // A missing type must have no source text.
+        assert t.text(missing).is_empty()
+        // A lookup through a missing field must stop there.
+        assert t.child(missing, "fn_item") == 0
+        // The file has no parent. Its declarations do.
+        assert t.parent(ROOT) == 0 && t.parent(f) == ROOT
+    }
+}
+
+test "each subtree ends before its next sibling at any depth" {
+    let expr = "1"
+    for _ in 0..80 { expr = "($expr)" }
+    let source = "namespace demo\nfn deep() -> u64 { $expr }\nfn next() {}\n"
+    provide { Parser } {
+        let t = parse(move source)?
+        // The file must own the complete node sequence.
+        assert t.nodes[ROOT].limit == t.nodes.len()
+        for i in ROOT..t.nodes.len() {
+            let end = t.nodes[i].limit
+            let child = i + 1
+            while child < end {
+                // Skipping a subtree must keep traversal at the same depth.
+                assert t.parent(child) == i
+                let next = t.nodes[child].limit
+                // A malformed limit could make a walk repeat or skip a sibling.
+                assert child < next && next <= end
+                child = next
+            }
+        }
+    }
+}
+
+test "empty and comment-only files have no declarations" {
+    provide { Parser } {
+        for input in ["", "// lone comment\n"] {
+            let t = parse(input.clone())?
+            assert t.code_children(ROOT).is_empty()
+        }
+    }
+}
+
+test "UTF-8 byte spans preserve non-ASCII strings and locate the next operator" {
+    let source = "/// Café.\nnamespace demo\nfn f() -> str { \"é\" + \"🚀\" }"
+    provide { Parser } {
+        let t = parse(move source)?
+        let body = t.field(t.child(ROOT, "fn_item"), "body")
+        let plus = t.child(t.child(body, "statement"), "binary_expr")
+        // Offsets must include all bytes of the preceding text.
+        assert t.text(plus) == "\"é\" + \"🚀\""
+        // Diagnostics use one-based byte columns.
+        assert t.nodes[t.child(plus, "+")].byte_column == 22
+    }
+}
+
+test "report the first invalid token when the file contains several errors" {
+    provide { Parser } {
+        let result = try parse("namespace demo\nfn ok() {}\n@@@\n###\n")
+        assert result is .Err(problem) && problem.message == "syntax error at 3:1"
+    }
+}
+
+test "report where the parser had to insert a missing closing brace" {
+    provide { Parser } {
+        let result = try parse("namespace demo\nfn f() {\n    let x = 1\n")
+        assert result is .Err(problem) && problem.message.contains("3:14: missing")
+    }
+}
+
+test "report byte columns after a multibyte character" {
+    provide { Parser } {
+        let result = try parse("namespace demo\nfn f() {\n    let a = \"é\"; @@@\n}\n")
+        assert result is .Err(problem) && problem.message.contains("3:19")
+    }
+}
+
+test "the same grammar field selects a different name on each declaration" {
+    provide { Parser } {
+        let t = parse("namespace demo\nfn a() {}\nfn b() {}")?
+        let functions = t.named(ROOT, "fn_item")
+        assert t.value(functions[0], "name") == "a" && t.value(functions[1], "name") == "b"
+    }
+}

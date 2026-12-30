@@ -1,0 +1,90 @@
+/// Verify that an exception can acknowledge exactly one finding.
+namespace rules
+
+priv fn checked(source: str) -> Vec<Finding> needs { Parser, std.test.Asserts } {
+    let t = parse("/// Check sample records.\nnamespace demo\n$source") catch {
+        Problem { message } => {
+            std.test.assert_msg(false, message)
+            return []
+        }
+    }
+    let findings = local_rules("sample.blood", t)
+    let expected = expectations(t, mut findings)
+    resolve(move findings, expected)
+}
+
+test "a local exception leaves the next declaration on the same line visible" provide { Parser } {
+    let result = checked("""
+    // blood-rules expect L09: The wire format fixes the pair.
+    fn first(x: (u64, u64)) {} fn second(x: (u64, u64)) {}
+    """)
+    // Only the first signature belongs to the exception.
+    assert result.len() == 1
+    // The finding must point inside the second signature.
+    assert result[0].col > 32
+}
+
+test "reject empty, unknown and misplaced exceptions" provide { Parser } {
+    for raw in [
+        "// blood-rules expect L09:",
+        "// blood-rules expect L09",
+        "// blood-rules expect L99: Unknown rule.",
+        "// blood-rules expect L09 L10: Too many.",
+        "// blood-rules expect L02: Wrong target.",
+        "// blood-rules expect L16: Wrong target.",
+        "fn before() {} // blood-rules expect L09: Trailing text.",
+    ] {
+        assert checked("$raw\nfn read(x: (u8, u8)) {}").any({ f => f.rule == "expect" })
+    }
+}
+
+test "reject a duplicate exception and retain the finding" provide { Parser } {
+    let result = checked("""
+    // blood-rules expect L09: The ABI specifies a pair.
+    // blood-rules expect L09: The protocol names both positions.
+    fn read(x: (u8, u8)) {}
+    """)
+    // The duplicate is an error in the exception.
+    assert result.any({ f => f.message.contains("duplicates") })
+    // Conflicting exceptions cannot suppress the signature.
+    assert result.any({ f => f.rule == "L09" })
+}
+
+test "one comment cannot exempt a whole function with several matches" provide { Parser } {
+    let result = checked("""
+    // blood-rules expect L09: The ABI specifies a pair.
+    fn read(x: (u8, u8)) -> (u8, u8) { x }
+    """)
+    // The report must contain both signatures and the exception.
+    assert result.len() == 3
+    // The diagnostic must explain why the exception is ambiguous.
+    assert result.any({ f => f.message.contains("several") })
+}
+
+test "remove an exception when the signature becomes compliant" provide { Parser } {
+    let result = checked("""
+    // blood-rules expect L09: The ABI specifies a pair.
+    fn read(x: Sample) {}
+    """)
+    assert result.any({ f => f.message.contains("no matching") })
+}
+
+test "an exception may follow the public documentation" provide { Parser } {
+    let result = checked("""
+    /// # Errors
+    /// The stream has ended.
+    // blood-rules expect L09: The transport requires a pair.
+    fn read(x: (u8, u8)) fails { End } {}
+    """)
+    assert result.is_empty()
+}
+
+test "an exception alone does not explain a different check" provide { Parser } {
+    let result = checked("""
+    fn read(n: u64) {
+        // blood-rules expect L05: The local API must preserve its signature.
+        assert n > 0
+    }
+    """)
+    assert result.any({ f => f.rule == "L04" })
+}

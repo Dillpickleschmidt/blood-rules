@@ -1,0 +1,159 @@
+/// Match each reasoned exception to one finding in the following declaration or expression.
+namespace rules
+
+@derive(Copy)
+struct Site {
+    first: u64
+    col: u64
+    last: u64
+    end_col: u64
+}
+
+priv struct Expectation {
+    rule: str
+    line: u64
+    col: u64
+    target: Site
+}
+
+fn Site.contains(site: Site, line: u64, col: u64) -> bool {
+    if line < site.first || line > site.last { return false }
+    if line == site.first && col < site.col { return false }
+    line != site.last || col < site.end_col
+}
+
+priv fn location(t: Tree, i: u64) -> Site {
+    let node = t.nodes[i]
+    let end = node.byte_end
+    let start = end
+    while start > 0 && t.source.byte(start - 1) != '\n' { start -= 1 }
+    Site { first: node.line, col: node.byte_column, last: node.last_line, end_col: end - start + 1 }
+}
+
+priv fn next_site(t: Tree, i: u64) -> u64 {
+    let id = i + 1
+    while id < t.nodes.len() && comment(t.kind(id)) { id += 1 }
+    if id == t.nodes.len() || !t.nodes[id].named { return 0 }
+    id
+}
+
+priv fn exception_rule(raw: str) -> str fails { Problem } {
+    let pair = std.text.split_once(raw, ":") ?? fail Problem {
+        message: "Use // blood-rules expect L09: reason",
+    }
+    let fields = std.text.split_whitespace(pair.before)
+    if fields.len() != 3 || fields[1] != "expect" {
+        fail Problem { message: "Use // blood-rules expect L09: reason" }
+    }
+    if !known_rule(fields[2]) {
+        fail Problem { message: "Specify one known rule ID after blood-rules expect." }
+    }
+    if pair.after.trim_view().is_empty() {
+        fail Problem { message: "Give a reason for this exception." }
+    }
+    fields[2].clone()
+}
+
+priv fn exception_site(t: Tree, i: u64, rule: str) -> Site fails { Problem } {
+    let id = next_site(t, i)
+    if id == 0 {
+        fail Problem { message: "No declaration or expression follows this exception." }
+    }
+    if rule == "L16" && t.kind(id) != "trait_item" {
+        fail Problem { message: "Put the L16 exception directly above the trait." }
+    }
+    match rule {
+        "L01" | "L02" => {}
+        _ => return location(t, id)
+    }
+    match t.kind(id) {
+        "namespace_item" | "manifest_item" => location(t, ROOT)
+        _ => fail Problem { message: "Put the $rule exception above the namespace or manifest." }
+    }
+}
+
+priv fn expectation(t: Tree, i: u64) -> Expectation fails { Problem } {
+    let node = t.nodes[i]
+    if i > FIRST_CHILD && t.nodes[i - 1].last_line == node.line {
+        fail Problem { message: "Put the exception on its own line above the site." }
+    }
+    let rule = exception_rule(t.text(i)[2..].trim_view())?
+    let target = exception_site(t, i, rule)?
+    Expectation { rule, line: node.line, col: node.byte_column, target }
+}
+
+priv fn selected_directive(t: Tree, i: u64, only: str) -> bool {
+    if t.kind(i) != "line_comment" || !directive(t.text(i)) { return false }
+    if only.is_empty() { return true }
+    let line = t.text(i)
+    let colon = line.find(":") ?? line.len()
+    std.text.split_whitespace(line[0..colon]).contains(only)
+}
+
+priv fn expectations(t: Tree, mut findings: Vec<Finding>, only: str = "") -> Vec<Expectation> {
+    let out: Vec<Expectation> = []
+    for i in FIRST_CHILD..t.nodes.len() {
+        if !selected_directive(t, i, only) { continue }
+        let item = expectation(t, i) catch {
+            e => {
+                findings.push(t.nodes[i].issue("expect", e.message))
+                continue
+            }
+        }
+        out.push(move item)
+    }
+    out
+}
+
+priv fn Expectation.matches(e: Expectation, f: Finding) -> bool {
+    e.rule == f.rule && e.target.contains(f.line, f.col)
+}
+
+priv fn Expectation.problem(e: Expectation, message: str) -> Finding {
+    Finding { rule: "expect", line: e.line, col: e.col, message: "${e.rule} $message" }
+}
+
+priv fn matching_index(item: Expectation, findings: [Finding]) -> u64 fails { Problem } {
+    let index: Option<u64> = .None
+    for i in 0..findings.len {
+        if !item.matches(findings[i]) { continue }
+        if index.is_some() {
+            fail Problem {
+                message: "matches several findings. Move the exception closer to one site.",
+            }
+        }
+        index = .Some(i)
+    }
+    index ?? fail Problem { message: "has no matching finding. Remove the exception." }
+}
+
+priv fn count_hits(
+    expected: [Expectation],
+    findings: [Finding],
+    mut out: Vec<Finding>,
+) -> Vec<u64> {
+    let hits: Vec<u64> = Vec.filled(findings.len, 0)
+    for item in expected {
+        let index = matching_index(item, findings) catch {
+            e => {
+                out.push(item.problem(e.message))
+                continue
+            }
+        }
+        hits[index] += 1
+        if hits[index] > 1 { out.push(item.problem("duplicates another exception.")) }
+    }
+    hits
+}
+
+priv fn resolve(move findings: Vec<Finding>, expected: [Expectation]) -> Vec<Finding> {
+    if expected.len == 0 { return move findings }
+    let out: Vec<Finding> = []
+    let hits = count_hits(expected, findings, mut out)
+    let i = 0u64
+    for finding in move findings {
+        if hits[i] != 1 { out.push(move finding) }
+        i += 1
+    }
+    out
+}

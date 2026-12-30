@@ -1,0 +1,63 @@
+/// Match only standalone methods that have a standard trait signature.
+namespace rules
+
+priv fn plain_method(t: Tree, m: Method) -> bool {
+    for item in t.code_children(m.item) {
+        match t.kind(item) {
+            "needs_clause" | "fails_clause" | "where_clause" | "ensures_clause" | "requires_clause" => return false
+            "from_clause" => if !t.has(item, "brace_list")
+                || t.has(t.child(item, "brace_list"), "identifier") {
+                return false
+            }
+            _ => {}
+        }
+    }
+    m.params.all { p => t.field(p, "default") == 0 && !t.has(p, "...") }
+}
+
+priv fn same_receivers(t: Tree, params: [u64]) -> bool {
+    if params.len != 2 || !borrowed(t, params[1]) { return false }
+    let a = t.value(params[0], "type")
+    let b = t.value(params[1], "type")
+    t.local_name(a.to_owned()) == t.local_name(b.to_owned())
+}
+
+priv fn show_signature(t: Tree, params: [u64], result: str) -> bool {
+    if result != "" && result != "()" { return false }
+    if params.len != 2 { return false }
+    t.has(params[1], "mut") && t.value(params[1], "type") == "str"
+}
+
+priv fn iterator_signature(t: Tree, m: Method) -> bool {
+    if m.params.len() != 1 || !t.has(m.params[0], "mut") { return false }
+    let result = t.field(m.item, "return")
+    if !t.standard(result, "Option") { return false }
+    let values = t.arguments_of(result)
+    if values.len() != 1 { return false }
+    if plain_payload(t, result) { return true }
+    let receiver_type = t.field(m.params[0], "type")
+    for arg in t.arguments_of(receiver_type) {
+        if t.text(arg) == t.text(values[0]) { return true }
+    }
+    false
+}
+
+priv fn standard_signature(t: Tree, m: Method) -> bool {
+    if !plain_method(t, m) { return false }
+    let first = m.params[0]
+    if t.kind(t.field(first, "type")) == "view_type" { return false }
+    if m.name == "next" { return iterator_signature(t, m) }
+    if !borrowed(t, first) { return false }
+    matches_receiver(t, m)
+}
+
+priv fn matches_receiver(t: Tree, m: Method) -> bool {
+    let result = t.value(m.item, "return")
+    match m.name {
+        "eq" => result == "bool" && same_receivers(t, m.params)
+        "cmp" => t.standard(t.field(m.item, "return"), "Ordering") && same_receivers(t, m.params)
+        "hash" => result == "u64" && m.params.len() == 1
+        "show" => show_signature(t, m.params, result)
+        _ => false
+    }
+}

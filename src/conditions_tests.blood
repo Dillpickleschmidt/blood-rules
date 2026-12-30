@@ -1,0 +1,58 @@
+/// Distinguish caller obligations and known enums from uncertain expressions.
+namespace rules
+
+test "entry comparisons use contracts" provide { Parser } {
+    let source = """
+    namespace demo
+    fn check(low: u64, high: u64) {
+        assert low < high
+        assert high > 0
+        let next = low + 1
+        assert next < high
+    }
+    """
+    assert check_sample(source, "L05") == 2
+}
+
+test "arithmetic, calls and trait implementations stay outside the contract rule" provide {
+    Parser
+} {
+    let source = """
+    namespace demo
+    fn start(xs: Vec<u64>, offset: u64) {
+        assert xs.len() > offset
+        assert offset + 1 < 8
+        assert valid(offset)
+    }
+    impl Reader for Buffer {
+        fn read(b: Buffer, offset: u64) {
+            assert offset > 0
+        }
+    }
+    """
+    assert check_sample(source, "L05") == 0
+}
+
+test "a known enum cannot use a wildcard for the remaining variants" provide { Parser } {
+    let source = """
+    namespace demo
+    enum State { Ready, Done }
+    fn done(s: State) -> bool { match s { .Done => true, _ => false } }
+    fn empty(x: Option<u64>) -> bool { match x { .Some(_) => false, _ => true } }
+    """
+    assert check_sample(source, "L06") == 2
+}
+
+test "payload wildcards, open values and shadowed names stay valid" provide { Parser } {
+    let source = """
+    namespace demo
+    fn empty(x: Option<u64>) -> bool { match x { .Some(_) => false, .None => true } }
+    fn zero(x: u64) -> bool { match x { 0 => true, _ => false } }
+    fn uncertain(x: other.State) -> bool { match x { .Ready => true, _ => false } }
+    fn shadow(x: Option<u64>) -> bool {
+        let x = 1
+        match x { 0 => true, _ => false }
+    }
+    """
+    assert check_sample(source, "L06") == 0
+}

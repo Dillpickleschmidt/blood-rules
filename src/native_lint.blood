@@ -1,0 +1,150 @@
+/// Preserve native compiler diagnostics and promote selected advice.
+namespace rules
+
+@derive(std.Json)
+priv struct Span {
+    file: str
+    line: u64
+    col: u64
+}
+
+@derive(std.Json)
+priv struct NativeFinding {
+    rule: str
+    message: str
+    severity: str
+    span: Option<Span>
+}
+
+@derive(std.Json)
+priv struct LintReport {
+    schema_version: u64
+    count: u64
+    errors: u64
+    warnings: u64
+    advice: u64
+    findings: Vec<NativeFinding>
+}
+
+@derive(std.Json)
+priv struct CompilerFailure {
+    stage: str
+    diagnostics: Vec<str>
+}
+
+@derive(std.Json)
+priv struct CommandFailure {
+    error: str
+    message: str
+}
+
+priv struct Native {
+    messages: Vec<Diagnostic> = []
+    promoted: Map<str, Vec<Finding>> = Map.new()
+    complete: bool = false
+}
+
+priv fn promotion(f: NativeFinding) -> Option<str> {
+    if f.severity != "advice" { return .None }
+    for rule in PROMOTIONS {
+        if f.rule == rule.name { return .Some(rule.id.clone()) }
+    }
+    .None
+}
+
+priv fn record_native(f: NativeFinding, mut result: Native) {
+    let span = f.span ?? Span { file: "", line: 0, col: 0 }
+    let path = span.file.strip_prefix("./") ?? span.file.clone()
+    let finding = Finding {
+        rule: f.rule.clone(),
+        line: span.line,
+        col: span.col,
+        message: f.message.clone(),
+    }
+    if promotion(f) is .Some(id) {
+        finding.rule = id
+        let group = result.promoted.take_or_default(path)
+        group.push(move finding)
+        result.promoted.insert(move path, move group)
+    } else {
+        result.messages.push(Diagnostic { path, finding, severity: f.severity.clone() })
+    }
+}
+
+priv fn validate_counts(report: LintReport) fails { Problem } {
+    let errors = 0u64
+    let warnings = 0u64
+    let advice = 0u64
+    for entry in report.findings {
+        match entry.severity {
+            "error" => errors += 1
+            "warning" => warnings += 1
+            "advice" => advice += 1
+            _ => fail Problem { message: "unknown Blood severity '${entry.severity}'" }
+        }
+    }
+    let valid = errors == report.errors && warnings == report.warnings
+    let counts = valid && advice == report.advice
+    if !counts || report.count != report.findings.len() {
+        fail Problem { message: "inconsistent counts in blood --json lint" }
+    }
+}
+
+priv fn incomplete(out: std.sys.Output, cause: std.json.Bad) -> Native fails { Problem } {
+    let failure = try std.json.decode<CommandFailure>(out.stdout)
+    if failure is .Ok(e) {
+        fail Problem { message: "blood --json lint: ${e.error}: ${e.message}" }
+    }
+    if !(out.status is .Code { code: 1 }) {
+        fail Problem {
+            message: "blood --json lint (${out.status}): ${cause.format()} ${out.stderr}",
+        }
+    }
+    let failed = std.json.decode<CompilerFailure>(out.stdout) catch {
+        _ => fail Problem {
+            message: "blood --json lint failed (${out.status}) ${out.stderr} ${out.stdout}",
+        }
+    }
+    if failed.diagnostics.is_empty() {
+        fail Problem { message: "blood --json lint returned no diagnostic" }
+    }
+    let result = Native {}
+    for message in failed.diagnostics {
+        let finding = Finding {
+            rule: failed.stage.clone(),
+            line: 0,
+            col: 0,
+            message: message.clone(),
+        }
+        result.messages.push(Diagnostic { path: "", finding })
+    }
+    result
+}
+
+priv fn decode_lint(out: std.sys.Output) -> Native fails { Problem } {
+    if out.timed_out { fail Problem { message: "blood --json lint timed out" } }
+    let report = std.json.decode<LintReport>(out.stdout) catch {
+        b => return incomplete(out, b)?
+    }
+    if report.schema_version != 1 {
+        fail Problem { message: "unsupported Blood lint report version" }
+    }
+    validate_counts(report)?
+    if !(out.status is .Code { code: 0 }) {
+        if !(out.status is .Code { code: 1 }) || report.errors + report.warnings == 0 {
+            fail Problem { message: "blood --json lint failed (${out.status}) ${out.stderr}" }
+        }
+    }
+    let result = Native { complete: true }
+    for f in report.findings { record_native(f, mut result) }
+    result
+}
+
+priv fn native_lint(prefix: str) -> Native needs { std.sys.Process } fails { Problem } {
+    let cmd = std.sys.command("blood")
+    std.sys.in_dir(mut cmd, project_name(prefix))
+    std.sys.arg(mut cmd, "--json")
+    std.sys.arg(mut cmd, "lint")
+    let out = std.sys.Process.run_status(cmd) catch { e => fail io_problem(e) }
+    decode_lint(out)?
+}

@@ -1,0 +1,67 @@
+/// Read the literal Blood paths supplied for a namespace check.
+namespace rules
+
+priv fn source_path(path: str) -> bool {
+    if !path.ends_with(".blood") || std.path.is_abs(path) { return false }
+    if path.starts_with("../") { return false }
+    std.path.normalize(path) == path
+}
+
+priv fn index_files(paths: [str]) -> Vec<Source> needs { std.sys.Process } fails { Problem } {
+    let args: Vec<str> = [
+        "--literal-pathspecs",
+        "ls-files",
+        "--stage",
+        "-z",
+        "--error-unmatch",
+        "--",
+    ]
+    for path in paths { args.push(path.clone()) }
+    let index: Map<str, str> = Map.new()
+    for row in git(args)?.split("\0") {
+        if row.is_empty() { continue }
+        let entry = index_entry(row)?
+        index.insert(entry.path, entry.oid)
+    }
+    if !std.slice.all(paths, { path => index.contains(path) }) {
+        fail Problem { message: "expected literal file paths in the Git index" }
+    }
+    staged_files(index)?
+}
+
+priv fn selected_files(
+    paths: [str],
+    staged: bool,
+) -> Vec<Source> needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    if !std.slice.all(paths, source_path) {
+        fail Problem { message: "expected literal Blood paths from the Git root" }
+    }
+    if staged { return index_files(paths)? }
+    let files: Vec<Source> = []
+    let dirs: Set<str> = Set.new()
+    for path in paths {
+        if !regular(path, mut dirs)? {
+            fail Problem { message: "expected a regular file at $path" }
+        }
+        files.push(working_source(path)?)
+    }
+    files
+}
+
+priv fn selected_headers(
+    args: [str],
+) -> Vec<Diagnostic> needs { std.sys.Fs, std.sys.Process, Parser } fails { Problem } {
+    let staged = args.len > 2 && args[2] == "--staged"
+    let start = if staged { 4u64 } else { 3u64 }
+    if args.len <= start { fail Problem { message: "specify one or more Blood files after --" } }
+    if args[1] != "L02" || args[start - 1] != "--" {
+        fail Problem { message: "use blood-rules --only L02 [--staged] -- PATH..." }
+    }
+    let out: Vec<Diagnostic> = []
+    for file in move selected_files(args[start..], staged)? {
+        if manifest(file.path) { continue }
+        let report = scan_header(move file)?
+        file_messages(move report, mut out)
+    }
+    out
+}

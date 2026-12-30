@@ -1,0 +1,96 @@
+/// Read the declared names, parameters and types used by file rules.
+namespace rules
+
+fn Tree.value(t: Tree, i: u64, field: str) -> view str from { t } {
+    let id = t.field(i, field)
+    if id == 0 { return "" }
+    t.text(id)
+}
+
+fn Tree.named(t: Tree, i: u64, kind: str) -> Vec<u64> {
+    let indices: Vec<u64> = []
+    let j = i + 1
+    while j < t.nodes[i].limit {
+        if t.kind(j) == kind { indices.push(j) }
+        j = t.nodes[j].limit
+    }
+    indices
+}
+
+fn Tree.params(t: Tree, i: u64) -> Vec<u64> {
+    t.named(t.field(i, "parameters"), "parameter")
+}
+
+fn Tree.qualified(t: Tree, i: u64) -> str {
+    let names: Vec<str> = []
+    for child in t.named(i, "identifier") { names.push(t.text(child).to_owned()) }
+    std.text.join(names, ".")
+}
+
+fn Tree.head(t: Tree, i: u64) -> view str {
+    let text = t.text(i)
+    let end = text.find("<") ?? text.len()
+    let base: view str = text[0..end]
+    base.trim_view()
+}
+
+fn Tree.arguments_of(t: Tree, i: u64) -> Vec<u64> {
+    if t.kind(i) != "type_path" { return [] }
+    let segments = t.named(i, "type_segment")
+    if segments.is_empty() { return [] }
+    let args = t.child(segments[segments.len() - 1], "type_arguments")
+    if args == 0 { return [] }
+    t.code_children(args)
+}
+
+fn Tree.owner(t: Tree, i: u64, kind: str) -> u64 {
+    let id = t.parent(i)
+    while id != 0 && t.kind(id) != kind { id = t.parent(id) }
+    id
+}
+
+fn Tree.attribute(t: Tree, i: u64, key: str) -> u64 {
+    for attr in t.named(i, "attribute") {
+        if t.qualified(attr) == key { return attr }
+    }
+    0
+}
+
+fn Tree.derives(t: Tree, id: u64, name: str) -> bool {
+    for attr in t.named(id, "attribute") {
+        if t.qualified(attr) != "derive" { continue }
+        let args = t.named(attr, "attribute_argument")
+        if args.any({ a => t.text(a) == name || t.text(a) == "std.$name" }) {
+            return true
+        }
+    }
+    false
+}
+
+fn Tree.declared(t: Tree, kind: str, name: str) -> Option<u64> {
+    t.named(ROOT, kind).find { item => t.value(item, "name") == name }
+}
+
+fn Tree.has_type(t: Tree, name: str) -> bool {
+    for item in t.code_children(ROOT) {
+        match t.kind(item) {
+            "struct_item" | "enum_item" | "type_item" => if t.value(item, "name") == name {
+                return true
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn Tree.standard(t: Tree, i: u64, name: str) -> bool {
+    let head = t.head(i)
+    if head == name { return !t.has_type(name) }
+    head == "std.$name"
+}
+
+fn Tree.local_name(t: Tree, name: str) -> str from {} {
+    if !name.contains(".") { return name.clone() }
+    let ns = t.qualified(t.child(ROOT, "namespace_item"))
+    name.strip_prefix("$ns.") ?? name.clone()
+}

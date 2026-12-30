@@ -1,0 +1,74 @@
+/// Test which defaults and result types are safe to infer from a declaration.
+namespace rules
+
+test "record defaults must agree with explicit initializers" provide { Parser } {
+    let source = """
+    namespace demo
+    struct A { active: bool, limit: u64 = 7 }
+    impl std.Default for A {
+        fn default() -> Self { A { active: false, limit: 7 } }
+    }
+    struct B { limit: u64 = 7 }
+    impl Default for B { fn default() -> Self { B {} } }
+    """
+    assert check_sample(source, "L15") == 2
+}
+
+test "a default can override an initializer or need special handling" provide { Parser } {
+    let source = """
+    namespace demo
+    struct A { limit: u64 = 7 }
+    impl Default for A { fn default() -> Self { A { limit: 0 } } }
+    struct B { delta: f64 }
+    impl Default for B { fn default() -> Self { B { delta: -0.0 } } }
+    enum Mode { Busy, Idle }
+    impl Default for Mode { fn default() -> Self { .Idle } }
+    struct C<T> { item: Option<T> }
+    impl<T> Default for C<T> { fn default() -> Self { C { item: .None } } }
+    """
+    assert check_sample(source, "L15") == 0
+}
+
+test "deriving Default does not give a public options field an initializer" provide { Parser } {
+    let source = """
+    namespace demo
+    @derive(Default)
+    pub struct ReadOptions { pub enabled: bool, pub limit: u64 = 4 }
+    pub struct MixedOptions { priv internal: str, pub retries: u64 }
+    pub struct Other { pub limit: u64 }
+    """
+    assert check_sample(source, "L17") == 1
+}
+
+test "new can return its type inside a success wrapper" provide { Parser } {
+    let source = """
+    namespace demo
+    struct Item { id: u64 }
+    fn Item.new() -> Item { Item { id: 0 } }
+    fn demo.Item.new() -> Option<Box<Item>> { .None }
+    fn Item.new() -> std.Result<Item, Missing> { .Err(Missing {}) }
+    fn demo.new() -> str { "" }
+    """
+    assert check_sample(source, "L18") == 0
+}
+
+test "the error position and collections do not construct one value" provide { Parser } {
+    let source = """
+    namespace demo
+    fn Record.new() -> Result<u64, Record> { .Ok(1) }
+    fn Item.new() -> Vec<Item> { [] }
+    fn Point.new() {}
+    """
+    assert check_sample(source, "L18") == 3
+}
+
+test "use of a derive does not declare a deriver" provide { Parser } {
+    let source = """
+    namespace demo
+    @deriver(make)
+    trait Generate {}
+    @derive(Copy)
+    struct Value { count: u64 }
+    """
+    assert check_sample(source, "L19") == 1
+}

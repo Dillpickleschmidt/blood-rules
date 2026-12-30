@@ -1,0 +1,120 @@
+/// Retain declaration locations and type identities after the file tree is released.
+namespace rules
+
+priv struct TraitSite {
+    name: str
+    node: Node
+}
+
+priv struct ImplSite {
+    first: u64
+    last: u64
+    ns: str
+    contract: str
+    target: str
+}
+
+priv struct Symbols {
+    traits: Vec<TraitSite> = []
+    types: Vec<str> = []
+    impls: Vec<ImplSite> = []
+}
+
+priv fn qualify(ns: str, name: str) -> str {
+    if ns.is_empty() || name.starts_with("$ns.") { return name.clone() }
+    "$ns.$name"
+}
+
+priv fn implementation(t: Tree, i: u64, ns: str) -> ImplSite {
+    let first = i
+    while first > FIRST_CHILD && t.kind(first - 1) == "doc_comment" { first -= 1 }
+    let ty = t.field(i, "type")
+    let target = match t.kind(ty) {
+        "scalar_type" => "std.${t.text(ty)}"
+        "type_path" => t.head(ty).to_owned()
+        "slice_type" => "std.slice"
+        "array_type" => "std.array"
+        "tuple_type" => "std.tuple${t.code_children(ty).len()}"
+        _ => ""
+    }
+    ImplSite {
+        first: t.nodes[first].line
+        last: t.nodes[t.child(i, "impl")].line
+        ns: ns.clone()
+        contract: t.head(t.field(i, "trait")).to_owned()
+        target
+    }
+}
+
+priv fn symbols(t: Tree) -> Symbols {
+    let names = Symbols {}
+    let ns = ""
+    for i in t.code_children(ROOT) {
+        match t.kind(i) {
+            "namespace_item" => ns = t.qualified(i)
+            "trait_item" => names.traits.push(TraitSite {
+                name: qualify(ns, t.qualified(i)),
+                node: t.nodes[i],
+            })
+            "struct_item" | "enum_item" | "type_item" => names.types.push(
+                qualify(ns, t.qualified(i)),
+            )
+            "impl_item" => names.impls.push(implementation(t, i, ns))
+            _ => {}
+        }
+    }
+    names
+}
+
+priv fn previous_traits(
+    change: Changes,
+    layout: Layout,
+) -> Set<str> needs { std.sys.Process, Parser } fails { Problem } {
+    let names: Set<str> = Set.new()
+    let data = blobs(change.before.values_view())?
+    for path in change.before.keys_view() {
+        let oid = change.before.get_view(path) ?? continue
+        let source = data.get_view(oid) ?? continue
+        if !source.contains("trait") { continue }
+        let old = parse(source.to_owned()) catch {
+            Problem { message } => fail Problem {
+                message: "cannot compare former traits in $path: $message",
+            }
+        }
+        let pkg = layout.package(path) ?? directory(path)
+        for item in symbols(old).traits {
+            let _ = names.insert("$pkg${item.name}")
+        }
+    }
+    names
+}
+
+priv fn has_trait_exception(expected: [Expectation], node: Node) -> bool {
+    std.slice.any(expected, { e =>
+        e.rule == "L16" && e.target.contains(node.line, node.byte_column)
+    })
+}
+
+priv fn selected_traits(
+    file: Review,
+    old: Set<str>,
+    change: Changes,
+    layout: Layout,
+) -> Vec<TraitSite> {
+    let selected: Vec<TraitSite> = []
+    let pkg = layout.package(file.path) ?? directory(file.path)
+    let changed = change.initial || change.paths.contains(file.path)
+    for item in file.names.traits {
+        let fresh = changed && !old.contains("$pkg${item.name}")
+        let recheck = file.linted && has_trait_exception(file.expected, item.node)
+        if fresh || recheck {
+            selected.push(item.clone())
+        }
+    }
+    selected
+}
+
+priv fn active_expectation(e: Expectation, selected: [TraitSite]) -> bool {
+    if e.rule != "L16" { return true }
+    std.slice.any(selected, { item => e.target.contains(item.node.line, item.node.byte_column) })
+}

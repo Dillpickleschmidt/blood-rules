@@ -1,0 +1,23 @@
+/// Locate a rule violation or explain why the check could not finish.
+namespace rules
+
+struct Problem {
+    message: str
+}
+
+struct Finding {
+    rule: str
+    line: u64
+    col: u64
+    message: str
+}
+
+fn Node.issue(node: Node, rule: str, message: str) -> Finding {
+    Finding { rule: rule.clone(), line: node.line, col: node.byte_column, message: message.clone() }
+}
+
+priv struct Diagnostic {
+    path: str
+    finding: Finding
+    severity: str = "error"
+}

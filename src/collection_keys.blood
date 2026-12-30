@@ -1,0 +1,73 @@
+/// Reject collection keys that use floating-point equality.
+namespace rules
+
+priv fn collection(t: Tree, name: str) -> bool {
+    match name {
+        "Map" | "OrderedMap" | "Set" => !t.has_type(name)
+        "std.Map" | "std.OrderedMap" | "std.Set" => true
+        _ => false
+    }
+}
+
+priv fn key_site(t: Tree, args: u64) -> u64 {
+    let parent = t.parent(args)
+    match t.kind(parent) {
+        "type_segment" => {
+            let ty = t.parent(parent)
+            if collection(t, t.head(ty)) { ty } else { 0 }
+        }
+        "applied_member_expr" => {
+            let method = t.value(parent, "property")
+            if method != "new" && method != "with_capacity" { return 0 }
+            constructor_site(t, t.parent(parent), t.value(parent, "object"))
+        }
+        "generic_call_expr" => {
+            let call = t.value(parent, "function")
+            let name = call.strip_suffix(".new") ?? call.strip_suffix(".with_capacity") ?? ""
+            constructor_site(t, parent, name)
+        }
+        _ => 0
+    }
+}
+
+priv fn constructor_site(t: Tree, parent: u64, name: str) -> u64 {
+    if !collection(t, name) { return 0 }
+    let annotation = t.field(t.parent(parent), "type")
+    if annotation != 0 && t.head(annotation) == name { return 0 }
+    parent
+}
+
+priv fn float_value(t: Tree, i: u64) -> bool {
+    match t.text(i) {
+        "f16" | "f32" | "f64" => true
+        _ => false
+    }
+}
+
+priv fn float_wrapper(t: Tree, name: str) -> bool {
+    let item = t.declared("struct_item", name) ?? return false
+    if !t.derives(item, "Eq") { return false }
+    t.named(item, "field").any { field => float_value(t, t.field(field, "type")) }
+}
+
+priv fn float_key(t: Tree, i: u64) -> bool {
+    if float_value(t, i) { return true }
+    if t.kind(i) != "type_path" { return false }
+    let name = t.head(i)
+    match name {
+        "Option" | "Vec" | "Result" | "std.Option" | "std.Vec" | "std.Result" => {
+            if t.has_type(name) { return false }
+            t.arguments_of(i).any { arg => float_key(t, arg) }
+        }
+        _ => float_wrapper(t, name)
+    }
+}
+
+priv fn check_keys(t: Tree, i: u64, mut out: Vec<Finding>) {
+    let site = key_site(t, i)
+    if site == 0 { return }
+    let args = t.code_children(i)
+    if !args.is_empty() && float_key(t, args[0]) {
+        out.push(t.nodes[site].issue("L11", "Use a stable key or explain how you exclude NaN."))
+    }
+}

@@ -1,0 +1,84 @@
+/// Apply one set of rules to the index or the working tree.
+namespace rules
+
+priv struct Review {
+    path: str
+    names: Symbols
+    findings: Vec<Finding>
+    expected: Vec<Expectation>
+    root: Option<str> = .None
+    linted: bool = false
+    queried: bool = false
+}
+
+priv fn local_rules(path: str, t: Tree) -> Vec<Finding> {
+    let out: Vec<Finding> = []
+    check_source(path, t, mut out)
+    check_documentation(t, mut out)
+    check_conditions(t, mut out)
+    check_borrows(t, mut out)
+    check_types(t, mut out)
+    check_methods(t, mut out)
+    check_construction(t, mut out)
+    out
+}
+
+priv fn source_tree(path: str, move text: str) -> Tree needs { Parser } fails { Problem } {
+    parse(move text) catch {
+        Problem { message } => fail Problem { message: "$path: $message" }
+    }
+}
+
+priv fn scan_header(move file: Source) -> Review needs { Parser } fails { Problem } {
+    let Source { path, text } = file
+    let t = source_tree(path, move text)?
+    let findings: Vec<Finding> = []
+    check_header(path, t, mut findings)
+    let expected = expectations(t, mut findings, "L02")
+    Review { path, names: Symbols {}, findings, expected }
+}
+
+priv fn scan(move file: Source, mut layout: Layout) -> Review needs { Parser } fails { Problem } {
+    let Source { path, text } = file
+    let t = source_tree(path, move text)?
+    if manifest(path) { add_manifest(path, t, mut layout)? }
+    let findings = local_rules(path, t)
+    let expected = expectations(t, mut findings)
+    Review { path, names: symbols(t), findings, expected }
+}
+
+priv fn file_messages(move review: Review, mut out: Vec<Diagnostic>) {
+    let Review { path, findings, expected, linted, queried, .. } = review
+    if !queried { expected.retain { e => e.rule != "L16" } }
+    if !linted { expected.retain { e => !e.rule.starts_with("B") } }
+    for finding in move resolve(move findings, expected) {
+        out.push(Diagnostic { path: path.clone(), finding })
+    }
+}
+
+priv fn check(
+    scope: Scope,
+) -> Vec<Diagnostic> needs { std.sys.Process, std.sys.Fs, Parser } fails { Problem } {
+    let change = changes(scope)?
+    let files = if scope is .Staged {
+        staged_files(change.index)?
+    } else {
+        working_files(mut change)?
+    }
+    files.sort_by { a, b => std.Ord.cmp(a.path, b.path) }
+    let layout = Layout {}
+    let reviews: Vec<Review> = []
+    for file in move files {
+        reviews.push(scan(move file, mut layout)?)
+    }
+    let messages: Vec<Diagnostic> = []
+    if !(scope is .Staged) {
+        assign_roots(layout, mut reviews, mut messages)
+        lint_projects(layout, mut reviews, mut messages)?
+    }
+    trait_checks(change, move layout, mut reviews, mut messages) catch {
+        e => messages.push(gap("L16", e))
+    }
+    for review in move reviews { file_messages(move review, mut messages) }
+    messages
+}

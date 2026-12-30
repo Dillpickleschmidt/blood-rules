@@ -1,0 +1,62 @@
+/// Identify the operations that use a borrowed parameter.
+namespace rules
+
+@derive(Copy)
+priv enum BorrowKind { Slice, Payload }
+
+priv fn zero_arg_method(t: Tree, object: u64) -> view str from { t } {
+    let member = t.parent(object)
+    let call = t.parent(member)
+    if t.kind(member) != "member_expr" || t.kind(call) != "call_expr" { return "" }
+    if t.has(call, "argument") || t.field(call, "function") != member { return "" }
+    t.value(member, "property")
+}
+
+priv fn slice_use(t: Tree, object: u64) -> bool {
+    let parent = t.parent(object)
+    match t.kind(parent) {
+        "index_expr" => t.field(parent, "object") == object
+            && t.owner(parent, "assignment_expr") == 0
+        "for_expr" => {
+            if t.has(parent, "move") || t.has(parent, "mut") { return false }
+            t.field(parent, "iterable") == object
+        }
+        "member_expr" => {
+            let method = zero_arg_method(t, object)
+            method == "len" || method == "is_empty"
+        }
+        _ => false
+    }
+}
+
+priv fn permitted_use(t: Tree, id: u64, kind: BorrowKind) -> bool {
+    let path = t.parent(t.parent(id))
+    let value = t.parent(path)
+    if t.kind(value) != "primary" || t.text(value) != t.text(id) { return false }
+    if kind is .Payload { return zero_arg_method(t, value) == "view" }
+    slice_use(t, value)
+}
+
+priv fn label(t: Tree, id: u64) -> bool {
+    let parent = t.parent(id)
+    if t.field(parent, "property") == id { return true }
+    if t.field(parent, "label") == id { return true }
+    if t.kind(parent) == "path_segment" {
+        return t.child(t.parent(parent), "path_segment") != parent
+    }
+    t.field(parent, "name") == id && t.field(parent, "value") != 0
+}
+
+priv fn only_reads(t: Tree, body: u64, name: str, kind: BorrowKind) -> bool {
+    let used = false
+    let function = t.parent(body)
+    let params = t.field(function, "parameters")
+    for j in t.nodes[params].limit..t.nodes[function].limit {
+        if t.kind(j) == "interpolation_name" && t.text(j) == "$$$name" { return false }
+        if t.kind(j) != "identifier" || t.text(j) != name { continue }
+        if label(t, j) { continue }
+        if !permitted_use(t, j, kind) { return false }
+        used = true
+    }
+    used
+}

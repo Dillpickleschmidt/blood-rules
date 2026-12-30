@@ -1,0 +1,76 @@
+/// Request all implementations for one project in a single compiler query.
+namespace rules
+
+@derive(std.Json)
+priv struct Caller {
+    kind: str
+    file: str
+    line: u64
+}
+
+@derive(std.Json)
+priv struct Implementations {
+    target: str
+    edges: str
+    count: u64
+    callers: Vec<Caller>
+}
+
+@derive(std.Json)
+priv struct Queries {
+    ok: bool
+    count: u64
+    items: Vec<Implementations>
+}
+
+priv fn decode_queries(text: str, n: u64) -> Vec<Implementations> fails { Problem } {
+    if n == 1 {
+        let result = std.json.decode<Implementations>(text) catch {
+            e => fail Problem { message: "invalid Blood trait report: ${e.format()}" }
+        }
+        return [move result]
+    }
+    let batch = std.json.decode<Queries>(text) catch {
+        e => fail Problem { message: "invalid Blood trait report: ${e.format()}" }
+    }
+    if batch.count != n { fail Problem { message: "unexpected Blood trait count" } }
+    if !batch.ok || batch.items.len() != n {
+        fail Problem { message: "Blood could not resolve all traits: $text" }
+    }
+    batch.items
+}
+
+priv fn verified_queries(reports: [Implementations], names: [str]) fails { Problem } {
+    let seen = Set.new<str>()
+    for item in reports {
+        if !std.slice.any(names, { name => name == item.target })
+            || !seen.insert(item.target.clone()) {
+            fail Problem { message: "unexpected Blood result for ${item.target}" }
+        }
+        if !item.callers.all({ caller => caller.kind == "impl" }) {
+            fail Problem { message: "unexpected edge type for ${item.target}" }
+        }
+        if item.edges != "impls" || item.callers.len() != item.count {
+            fail Problem { message: "incomplete Blood response for ${item.target}" }
+        }
+    }
+}
+
+priv fn query_impls(
+    dir: str,
+    names: [str],
+) -> Vec<Implementations> needs { std.sys.Process } fails { Problem } {
+    let cmd = std.sys.command("blood")
+    std.sys.in_dir(mut cmd, dir)
+    for option in ["--json", "show", "--callers", "--kind", "impls", "--"] {
+        std.sys.arg(mut cmd, option)
+    }
+    for name in names { std.sys.arg(mut cmd, name) }
+    let out = std.sys.Process.run_status(cmd) catch { e => fail io_problem(e) }
+    if out.timed_out || !(out.status is .Code { code: 0 }) {
+        fail Problem { message: "trait query failed in $dir: ${out.stderr} ${out.stdout}" }
+    }
+    let results = decode_queries(out.stdout, names.len)?
+    verified_queries(results, names)?
+    results
+}

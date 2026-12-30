@@ -1,0 +1,61 @@
+/// Suggest narrower parameter types when all uses permit the same borrow.
+namespace rules
+
+priv fn plain_payload(t: Tree, box: u64) -> bool {
+    let args = t.arguments_of(box)
+    if args.len() != 1 { return false }
+    let arg = args[0]
+    if t.kind(arg) == "scalar_type" { return true }
+    let item = t.declared("struct_item", t.text(arg)) ?? return false
+    if t.has(item, "linear") { return false }
+    t.named(item, "field").all { field => t.kind(t.field(field, "type")) == "scalar_type" }
+}
+
+priv fn immediate_read(t: Tree, body: u64, name: str) -> bool {
+    let statement = t.child(body, "statement")
+    if statement == 0 { return false }
+    let binding = t.child(statement, "let_statement")
+    let expr = if binding == 0 { statement } else { t.field(binding, "value") }
+    if t.has(binding, "else") || t.has(binding, "assert") { return false }
+    let start = t.nodes[expr].byte_start
+    for i in expr..t.nodes[expr].limit {
+        if t.nodes[i].byte_start != start { break }
+        if t.kind(i) == "primary" { return t.text(i) == name }
+    }
+    false
+}
+
+priv fn can_borrow_payload(t: Tree, p: u64, body: u64) -> bool {
+    if t.has(t.parent(body), "requires_clause") { return false }
+    if !plain_payload(t, t.field(p, "type")) { return false }
+    let name = t.value(p, "name")
+    if !immediate_read(t, body, name) { return false }
+    only_reads(t, body, name, .Payload)
+}
+
+priv fn borrow_candidate(t: Tree, p: u64, body: u64, mut out: Vec<Finding>) {
+    let ty = t.field(p, "type")
+    if t.kind(ty) != "type_path" || !borrowed(t, p) { return }
+    if t.standard(ty, "Vec") && only_reads(t, body, t.value(p, "name"), .Slice) {
+        out.push(t.nodes[p].issue("L07", "Borrow a slice instead of the whole vector."))
+    }
+    if t.standard(ty, "Box") && can_borrow_payload(t, p, body) {
+        out.push(t.nodes[p].issue("L08", "Borrow the value that this box contains."))
+    }
+}
+
+priv fn check_parameters(t: Tree, i: u64, mut out: Vec<Finding>) {
+    let body = t.field(i, "body")
+    if t.kind(body) != "block" { return }
+    let names = t.named(i, "identifier")
+    for p in t.params(i) {
+        if names.len() > 1 && t.head(t.field(p, "type")) == t.text(names[0]) { continue }
+        borrow_candidate(t, p, body, mut out)
+    }
+}
+
+priv fn check_borrows(t: Tree, mut out: Vec<Finding>) {
+    for i in t.named(ROOT, "fn_item") {
+        if !t.external(i) { check_parameters(t, i, mut out) }
+    }
+}

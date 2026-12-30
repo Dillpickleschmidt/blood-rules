@@ -1,0 +1,63 @@
+/// Check constructors, public options fields and custom derives.
+namespace rules
+
+priv fn constructed_type(t: Tree, ty: u64) -> str {
+    if t.kind(ty) != "type_path" { return "" }
+    let head = t.head(ty)
+    match head {
+        "Option" | "Result" | "Box" | "std.Option" | "std.Result" | "std.Box" |
+            "std.sync.Shared" | "std.sync.Mutex" | "Shared" | "Mutex" => {
+            let args = t.arguments_of(ty)
+            if args.is_empty() { return "" }
+            constructed_type(t, args[0])
+        }
+        _ => t.local_name(head.to_owned())
+    }
+}
+
+priv fn constructor(t: Tree, m: Method, mut out: Vec<Finding>) {
+    let name = std.text.rsplit_once(m.owner, ".") ?? std.text.Pair {
+        before: "",
+        after: m.owner.clone(),
+    }
+    if name.after.is_empty() || !std.text.is_ascii_upper(name.after.byte(0)) { return }
+    if t.parent(m.item) != ROOT { return }
+    let result = t.field(m.item, "return")
+    if constructed_type(t, result) != m.owner {
+        out.push(t.nodes[m.item].issue("L18", "Return ${m.owner} as the success value of new."))
+    }
+}
+
+priv fn options(t: Tree, item: u64, mut out: Vec<Finding>) {
+    if t.hidden(item) || t.has(item, "linear") { return }
+    if !t.qualified(item).ends_with("Options") { return }
+    let fields = t.named(item, "field")
+    if fields.any({ field => t.hidden(field) }) {
+        return
+    }
+    for field in fields {
+        if t.field(field, "default") == 0 {
+            out.push(t.nodes[field].issue("L17", "Set a default for this options field."))
+        }
+    }
+}
+
+priv fn check_construction(t: Tree, mut out: Vec<Finding>) {
+    for i in t.code_children(ROOT) {
+        match t.kind(i) {
+            "impl_item" => if derive_matches(t, i) {
+                out.push(t.nodes[i].issue("L15", "Derive Default on the record."))
+            }
+            "struct_item" => options(t, i, mut out)
+            "trait_item" => if t.attribute(i, "deriver") != 0 {
+                out.push(
+                    t.nodes[i].issue(
+                        "L19",
+                        "Use an existing derive or an explicit implementation.",
+                    ),
+                )
+            }
+            _ => {}
+        }
+    }
+}

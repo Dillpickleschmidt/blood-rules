@@ -1,0 +1,70 @@
+/// Select the index for a trait query without changing the working tree.
+namespace rules
+
+priv fn index_manifests(mut layout: Layout) needs { std.sys.Process, Parser } fails { Problem } {
+    let entries = git(["ls-files", "--stage", "-z", "--", "*package.blood", "*workspace.blood"])?
+    let pending: Map<str, str> = Map.new()
+    for row in entries.split("\0") {
+        if row.is_empty() { continue }
+        let entry = index_entry(row)?
+        if !manifest(entry.path) || listed(layout, entry.path) { continue }
+        pending.insert(entry.path, entry.oid)
+    }
+    for file in move staged_files(pending)? {
+        let tree = parse(file.text) catch {
+            Problem { message } => fail Problem { message: "${file.path}: $message" }
+        }
+        add_manifest(file.path, tree, mut layout)?
+    }
+}
+
+priv fn listed(layout: Layout, path: str) -> bool {
+    let prefix = directory(path)
+    if path == "${prefix}package.blood" {
+        return layout.packages.any { pkg => pkg.prefix == prefix }
+    }
+    layout.workspaces.any { ws => ws.prefix == prefix }
+}
+
+priv fn disk_matches_index() -> bool needs { std.sys.Process } fails { Problem } {
+    // Blood can load ignored source files. Include them in this comparison with the index.
+    let changes = git([
+        "ls-files", "--modified", "--others", "-z", "--",
+        "*.blood", "*package.lock", "*blood-lint.json"
+    ])?
+    changes.is_empty()
+}
+
+priv fn query_directory(
+    change: Changes,
+) -> str needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    if !change.staged || disk_matches_index()? { return "." }
+    export_index()?
+}
+
+priv fn export_directory() -> str needs { std.sys.Fs } fails { Problem } {
+    let seed = std.sys.Fs.temp_seed("blood-rules")
+    for i in 0..32 {
+        let path = "/tmp/blood-rules-${seed.0}-${seed.1}-$i"
+        std.sys.Fs.create_dir_mode(path, 448) catch {
+            e => if e.kind is .Exists { continue } else { fail io_problem(e) }
+        }
+        return move path
+    }
+    fail Problem { message: "cannot create a temporary index directory" }
+}
+
+priv fn remove_export(root: str) needs { std.sys.Fs } fails { Problem } {
+    std.sys.Fs.remove_tree(root) catch { e => fail io_problem(e) }
+}
+
+priv fn export_index() -> str needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let root = export_directory()?
+    let _ = git(["checkout-index", "--all", "--prefix=$root/"]) catch {
+        e => {
+            remove_export(root)?
+            fail e
+        }
+    }
+    root
+}

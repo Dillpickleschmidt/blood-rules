@@ -1,0 +1,69 @@
+/// Run Blood Rules from the root of a Git repository.
+namespace rules
+
+priv const USAGE: str = """
+Usage: blood-rules [--staged | --base REF]
+       blood-rules --only L02 [--staged] -- PATH...
+       blood-rules --explain RULE
+
+  (no options)  Check working files. Run Blood lint per project and compare traits to HEAD.
+  --staged      Check changed files in the Git index. Skip full compiler lint.
+  --base REF    Check working files and compare traits to the merge base with REF.
+  --only L02    Check namespace headers on the listed files only. Use literal paths.
+  --explain ID  Show the purpose of a rule, for example L09 or B01.
+  --version     Show the version.
+  --help        Show this help.
+"""
+
+priv fn print_line(text: str) needs { std.sys.Stdio } fails { Problem } {
+    std.sys.Stdio.write_out("$text\n") catch { e => fail io_problem(e) }
+}
+
+priv fn arguments(args: [str]) -> Scope fails { Problem } {
+    if args.len == 0 { return .Working }
+    if args.len == 1 && args[0] == "--staged" { return .Staged }
+    if args.len == 2 && args[0] == "--base" { return .Base(args[1].clone()) }
+    fail Problem { message: "invalid arguments\n$USAGE" }
+}
+
+priv fn display(messages: [Diagnostic]) -> u8 needs { std.sys.Stdio } fails { Problem } {
+    let status = 0u8
+    for m in messages {
+        let f = m.finding
+        let path = if m.path.is_empty() { "blood" } else { m.path.clone() }
+        let source = if f.line == 0 { path } else { "$path:${f.line}:${f.col}" }
+        print_line("$source ${f.rule} ${m.severity} ${f.message}")?
+        if m.severity == "incomplete" { status = 2 }
+        if m.severity != "advice" && status == 0 { status = 1 }
+    }
+    status
+}
+
+priv fn info(args: [str]) -> Option<str> fails { Problem } {
+    if args.len == 1 && args[0] == "--help" { return .Some(USAGE) }
+    if args.len == 1 && args[0] == "--version" { return .Some("blood-rules 0.1.0") }
+    if args.len == 2 && args[0] == "--explain" { return .Some(explain(args[1])?) }
+    .None
+}
+
+priv fn run(
+    args: [str],
+) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, Parser } fails { Problem } {
+    if info(args)? is .Some(text) { print_line(text)?; return 0 }
+    if git(["rev-parse", "--show-prefix"])? != "\n" {
+        fail Problem { message: "run blood-rules at the Git root" }
+    }
+    if args.len > 0 && args[0] == "--only" { return display(selected_headers(args)?)? }
+    display(check(arguments(args)?)?)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Parser } {
+        run(std.os.args()) catch {
+            Problem { message } => {
+                std.sys.Stdio.eprintln("blood-rules: $message")
+                2u8
+            }
+        }
+    }
+}

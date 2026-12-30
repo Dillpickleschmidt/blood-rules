@@ -1,0 +1,110 @@
+/// Check the explanations for assertions, failures and unsafe operations.
+namespace rules
+
+fn directive(text: str) -> bool {
+    let body = text[2..].trim_view()
+    let rest = body.strip_prefix("blood-rules") ?? return false
+    rest.is_empty() || std.text.is_ascii_space(rest.byte(0))
+}
+
+priv fn preceding_comment(t: Tree, site: u64) -> u64 {
+    let i = site
+    while i > 0 && t.nodes[i - 1].byte_start == t.nodes[site].byte_start { i -= 1 }
+    while i > FIRST_CHILD && t.kind(i - 1) == "line_comment" {
+        i -= 1
+        if t.nodes[i - 1].last_line == t.nodes[i].line { return 0 }
+        if !directive(t.text(i)) { return i }
+    }
+    0
+}
+
+priv fn explained(t: Tree, site: u64, prefix: str) -> bool {
+    let i = preceding_comment(t, site)
+    if i == 0 { return false }
+    let body = t.text(i)[2..].trim_view()
+    let reason = body.strip_prefix(prefix) ?? return false
+    !reason.trim_view().is_empty()
+}
+
+priv fn assertion(t: Tree, i: u64) -> bool {
+    match t.kind(i) {
+        "assert_expr" => true
+        "call_expr" => t.value(i, "function") == "std.test.assert_msg"
+        _ => false
+    }
+}
+
+priv fn single_assertion(t: Tree, test_id: u64) -> bool {
+    let count = 0u64
+    for i in test_id + 1..t.nodes[test_id].limit {
+        if assertion(t, i) { count += 1 }
+        if count > 1 { return false }
+    }
+    count == 1
+}
+
+priv fn std_unsafe(t: Tree, i: u64) -> bool {
+    match (t.text(i - 2), t.kind(i - 1), t.text(i)) {
+        ("std", ".", "Unsafe") => t.kind(i - 3) != "."
+        _ => false
+    }
+}
+
+priv fn needs_unsafe(t: Tree, fn_id: u64) -> bool {
+    let clause = t.child(fn_id, "needs_clause")
+    if clause == 0 { return false }
+    for i in clause + 3..t.nodes[clause].limit {
+        if std_unsafe(t, i) { return true }
+    }
+    false
+}
+
+priv fn provides_unsafe(t: Tree, i: u64) -> bool {
+    t.named(i, "primary").any { child =>
+        let parts = t.named(t.child(child, "path"), "path_segment")
+        parts.len() == 2 && t.text(parts[0]) == "std" && t.text(parts[1]) == "Unsafe"
+    }
+}
+
+priv fn fallible(t: Tree, i: u64) -> bool {
+    if t.has(i, "fails_clause") { return true }
+    let ty = t.field(i, "return")
+    t.kind(ty) == "type_path" && t.standard(ty, "Result")
+}
+
+priv fn check_docs(t: Tree, i: u64, mut out: Vec<Finding>) {
+    let docs = documentation(t, i)
+    let required = docs.declared || !t.hidden(i)
+    if required && fallible(t, i) {
+        if !documents(docs, "# Errors") {
+            out.push(
+                t.nodes[i].issue("L20", "Explain when the function can fail under /// # Errors."),
+            )
+        }
+    }
+    if needs_unsafe(t, i) && !documents(docs, "# Safety") {
+        out.push(t.nodes[i].issue("L21", "State the caller's obligations under /// # Safety."))
+    }
+}
+
+fn check_documentation(t: Tree, mut out: Vec<Finding>) {
+    let exempt_until = 0u64
+    for i in FIRST_CHILD..t.nodes.len() {
+        match t.kind(i) {
+            "fn_item" => check_docs(t, i, mut out)
+            "test_item" => if single_assertion(t, i) { exempt_until = t.nodes[i].limit }
+            "assert_expr" => if i >= exempt_until && !explained(t, i, "") {
+                out.push(t.nodes[i].issue("L04", "Explain the invariant above this assertion."))
+            }
+            "provide_expr" => if provides_unsafe(t, i) && !explained(t, i, "SAFETY:") {
+                out.push(
+                    t.nodes[i].issue(
+                        "L22",
+                        "Explain why the block is safe in a preceding // SAFETY: comment.",
+                    ),
+                )
+            }
+            _ => {}
+        }
+    }
+}

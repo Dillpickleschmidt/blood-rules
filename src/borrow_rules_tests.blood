@@ -1,0 +1,92 @@
+/// Verify when a caller can pass a narrower borrow.
+namespace rules
+
+test "iteration, length and reads need only a slice" provide { Parser } {
+    let source = """
+    namespace demo
+    fn sum(xs: Vec<u64>) -> u64 {
+        let total = 0u64
+        for x in xs { total += x }
+        total
+    }
+    fn first(xs: std.Vec<str>) -> u64 requires xs.len() > 0 {
+        let rest = xs[1..]
+        xs[0].len() + rest.len()
+    }
+    """
+    assert check_sample(source, "L07") == 2
+}
+
+test "label and member names do not refer to a parameter" provide { Parser } {
+    let source = """
+    namespace demo
+    fn first(xs: Vec<u64>, other: Other) -> u64 {
+        let n = size(xs: xs[0])
+        let s = Row { xs: xs.len() }
+        s.xs + other.xs + n
+    }
+    """
+    assert check_sample(source, "L07") == 1
+}
+
+test "skip vectors that change, escape or need a vector operation" provide { Parser } {
+    let source = """
+    namespace demo
+    fn edit(mut xs: Vec<u64>) { xs[0] = 1 }
+    fn take(move xs: Vec<u64>) -> u64 { xs.len() }
+    fn defaulted(xs: Vec<u64> = []) -> u64 { xs.len() }
+    fn forward(xs: Vec<u64>) -> u64 { other(xs) + xs.len() }
+    fn guard(xs: Vec<u64>) -> u64 requires valid(xs) { xs.len() }
+    fn special(xs: Vec<u64>) -> u64 { xs.get_cloned(0) ?? xs.len() }
+    fn shadow(xs: Vec<u64>) {
+        let n = xs.len()
+        for xs in 0..n { inspect(xs) }
+    }
+    fn format(xs: Vec<u64>) -> str { let n = xs.len()
+        "$$n $$xs"
+    }
+    """
+    assert check_sample(source, "L07") == 0
+}
+
+test "the first operation can borrow a known box payload directly" provide { Parser } {
+    let source = """
+    namespace demo
+    struct Point { x: u64, y: u64 }
+    fn read(b: Box<Point>) -> u64 {
+        let p = b.view()
+        p.x + b.view().y
+    }
+    fn value(b: std.Box<u64>) -> u64 { b.view() }
+    """
+    assert check_sample(source, "L08") == 2
+}
+
+test "a guard or a prior operation can protect an empty box" provide { Parser } {
+    let source = """
+    namespace demo
+    fn checked(b: Box<u64>) -> u64 {
+        if b.is_empty() { return 0 }
+        b.view()
+    }
+    fn guarded(flag: bool, b: Box<bool>) -> bool { flag && b.view() }
+    fn after_call(b: Box<u64>) -> u64 { score(validate(), b.view()) }
+    fn precondition(b: Box<u64>) -> u64 requires valid(b) { b.view() }
+    fn forwarded(b: Box<u64>) -> u64 ensures { r => valid(b) } { b.view() }
+    fn two(a: Box<u64>, b: Box<u64>) -> u64 { check(a) + b.view() }
+    """
+    assert check_sample(source, "L08") == 0
+}
+
+test "leave linear and unknown payloads alone" provide { Parser } {
+    let source = """
+    namespace demo
+    linear struct Token { id: u64 }
+    struct Wrapped { token: Token }
+    fn handle(b: Box<Token>) -> u64 { b.view().id }
+    fn field(b: Box<Wrapped>) -> u64 { b.view().token.id }
+    fn other(b: Box<other.Token>) -> u64 { b.view().id }
+    fn generic<T: ?Discard>(b: Box<T>) { let v = b.view() }
+    """
+    assert check_sample(source, "L08") == 0
+}

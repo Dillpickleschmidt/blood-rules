@@ -1,0 +1,60 @@
+/// Check source filenames, namespace documentation and test placement.
+namespace rules
+
+fn manifest(path: str) -> bool {
+    let name = std.path.file_name_view(path) ?? path
+    name == "package.blood" || name == "workspace.blood"
+}
+
+priv fn snake_case(name: str) -> bool {
+    if name.is_empty() || !std.text.is_ascii_lower(name.byte(0)) { return false }
+    let underscore = false
+    for i in 0..name.len() {
+        let byte = name.byte(i)
+        if std.text.is_ascii_lower(byte) || std.text.is_ascii_digit(byte) {
+            underscore = false
+        } else if byte == '_' && !underscore {
+            underscore = true
+        } else {
+            return false
+        }
+    }
+    !underscore
+}
+
+fn comment(kind: str) -> bool {
+    kind == "line_comment" || kind == "doc_comment"
+}
+
+priv fn header(t: Tree) -> bool {
+    let ns = t.child(ROOT, "namespace_item")
+    if ns == 0 || doc_start(t, ns) != FIRST_CHILD { return false }
+    let docs = documentation(t, ns)
+    !docs.lines.is_empty() && docs.lines.len() <= 5
+}
+
+priv fn check_header(path: str, t: Tree, mut out: Vec<Finding>) {
+    if !manifest(path) && !header(t) {
+        out.push(
+            t.nodes[ROOT].issue(
+                "L02",
+                "Document the namespace with one to five lines of /// prose.",
+            ),
+        )
+    }
+}
+
+fn check_source(path: str, t: Tree, mut out: Vec<Finding>) {
+    let name = std.path.file_name_view(path) ?? path
+    let stem = name.strip_suffix(".blood") ?? ""
+    if !snake_case(stem) {
+        out.push(t.nodes[ROOT].issue("L01", "Use a snake_case filename."))
+    }
+    check_header(path, t, mut out)
+    if name.ends_with("_tests.blood") { return }
+    for i in FIRST_CHILD..t.nodes.len() {
+        if t.kind(i) == "test_item" {
+            out.push(t.nodes[i].issue("L03", "Move this test to a file ending in _tests.blood."))
+        }
+    }
+}

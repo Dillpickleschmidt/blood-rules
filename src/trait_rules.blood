@@ -1,0 +1,136 @@
+/// Check new trait declarations and recheck exceptions during full verification.
+namespace rules
+
+priv struct TraitTarget {
+    file: u64
+    node: Node
+}
+
+priv struct TraitBatch {
+    prefix: str
+    targets: Map<str, TraitTarget> = Map.new()
+}
+
+priv struct TraitRun {
+    directory: str
+    staged: bool
+    layout: Layout
+}
+
+priv fn changed_traits(reviews: [Review], change: Changes) -> bool {
+    std.slice.any(reviews, { file =>
+        let changed = change.initial || change.paths.contains(file.path)
+        changed && !file.names.traits.is_empty()
+    })
+}
+
+priv fn plan_traits(
+    change: Changes,
+    layout: Layout,
+    mut reviews: Vec<Review>,
+) needs { std.sys.Process, Parser } fails { Problem } {
+    let old = if changed_traits(reviews, change) {
+        previous_traits(change, layout)?
+    } else {
+        Set.new()
+    }
+    for file in mut reviews {
+        if file.names.traits.is_empty() { continue }
+        let planned = selected_traits(file, old, change, layout)
+        file.expected.retain { e => active_expectation(e, planned) }
+        file.names.traits = move planned
+    }
+}
+
+priv fn assign_staged(layout: Layout, mut reviews: Vec<Review>) fails { Problem } {
+    for file in mut reviews {
+        if file.names.traits.is_empty() {
+            file.root = optional_root(layout, file.path)?
+        } else {
+            file.root = .Some(coverage(layout, file.path)?)
+        }
+    }
+}
+
+priv fn trait_batches(reviews: [Review]) -> Map<str, TraitBatch> {
+    let groups = Map.new<str, TraitBatch>()
+    for i in 0..reviews.len {
+        let file = reviews[i]
+        if file.names.traits.is_empty() { continue }
+        let prefix = file.root ?? continue
+        let batch = groups.remove(prefix) ?? TraitBatch { prefix: prefix.clone() }
+        for site in file.names.traits {
+            batch.targets.insert(site.name.clone(), TraitTarget { file: i, node: site.node })
+        }
+        groups.insert(prefix.clone(), move batch)
+    }
+    groups
+}
+
+priv fn verify_project(
+    run: TraitRun,
+    batch: TraitBatch,
+    mut reviews: Vec<Review>,
+) needs { std.sys.Process, std.sys.Fs, Parser } fails { Problem } {
+    let cwd = std.path.join(run.directory, project_name(batch.prefix))
+    let index = declarations(run.directory, batch.prefix, reviews)
+    let results = query_impls(cwd, batch.targets.keys_view())?
+    for result in results {
+        let types = production_types(result, run, mut index)?
+        if types.len() >= 2 { continue }
+        let target = batch.targets.get_view(result.target) ?? fail Problem {
+            message: "unexpected Blood trait ${result.target}",
+        }
+        let path = reviews[target.file].path
+        if result.target.ends_with("Ext") && extends_foreign(types, path, run.layout, index) {
+            continue
+        }
+        reviews[target.file].findings.push(
+            target.node.issue(
+                "L16",
+                "Use a method or supply two production types for ${result.target}. Found ${types.len()}.",
+            ),
+        )
+    }
+    for target in batch.targets.values_view() { reviews[target.file].queried = true }
+}
+
+priv fn query_projects(
+    run: TraitRun,
+    batches: [TraitBatch],
+    mut reviews: Vec<Review>,
+    mut out: Vec<Diagnostic>,
+) needs { std.sys.Process, std.sys.Fs, Parser } {
+    for batch in batches {
+        verify_project(run, batch, mut reviews) catch {
+            e => out.push(gap(project_name(batch.prefix), e))
+        }
+    }
+}
+
+priv fn prepare_traits(
+    change: Changes,
+    mut layout: Layout,
+    mut reviews: Vec<Review>,
+) needs { std.sys.Process, Parser } fails { Problem } {
+    if change.staged && !changed_traits(reviews, change) { return }
+    if change.staged { index_manifests(mut layout)? }
+    plan_traits(change, layout, mut reviews)?
+    if change.staged && changed_traits(reviews, change) { assign_staged(layout, mut reviews)? }
+}
+
+priv fn trait_checks(
+    change: Changes,
+    move layout: Layout,
+    mut reviews: Vec<Review>,
+    mut out: Vec<Diagnostic>,
+) needs { std.sys.Fs, std.sys.Process, Parser } fails { Problem } {
+    prepare_traits(change, mut layout, mut reviews)?
+    let batches = trait_batches(reviews)
+    if batches.is_empty() { return }
+    let dir = query_directory(change)?
+
+    let run = TraitRun { directory: dir.clone(), staged: change.staged, layout }
+    query_projects(run, batches.values_view(), mut reviews, mut out)
+    if dir != "." { remove_export(dir)? }
+}

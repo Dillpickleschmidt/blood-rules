@@ -1,0 +1,4 @@
+[rules]
+namespace-cycle = "error"
+missing-suppression-reason = "error"
+stale-suppression = "error"

@@ -1,0 +1,11 @@
+/// Build the Blood Rules command.
+Package {
+    name: "rules"
+    src: "src"
+    entry: "rules.main"
+    caps: [.Fs, .Process, .Env, .Stdio]
+    ffi: Ffi {
+        symbols: ["br_open", "br_next", "br_close", "br_label"]
+        linux: Link { libs: ["syntax", "bloodtree"], lib_dirs: ["build", "build/parser"] }
+    }
+}
