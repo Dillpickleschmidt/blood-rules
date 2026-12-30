@@ -1,124 +1,65 @@
 # Blood Rules
 
-Blood Rules checks [Blood](https://github.com/anomalyco/blood) source in a Git repository.
-It checks the staged files before a commit and runs the full set of rules in CI.
-It reports problems and leaves the source and index unchanged.
+Check [Blood](https://github.com/anomalyco/blood) code before a commit or in CI.
+Blood Rules reports findings without changing your files or the Git index.
 
 ## Build locally
 
-Use Git, Bash, curl, GNU tar, gzip, sha256sum, a C compiler, `ar`, Clang 18
-and Node.js on Linux x86-64 with glibc. Build from a checkout of `main`.
+On Linux x86-64 with glibc, install Git, Bash, curl, GNU tar, gzip, sha256sum,
+a C compiler, `ar`, Clang 18, and Node.js.
 
 ```sh
 git clone https://github.com/Dillpickleschmidt/blood-rules.git
 cd blood-rules
 BLOOD_CC=clang-18 tools/check.sh
 export PATH="$PWD/build:$PWD/.cache/blood:$PATH"
-blood-rules --help
 ```
 
-The first run downloads verified build inputs into `.cache/` and `build/`.
-The executable includes the Blood parser. Keep [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28)
-on `PATH` for full checks and new traits. With Blood already installed, use
-`BLOOD_CC=clang-18 tools/build.sh` for a build without the verification suite.
+[The CI checks](tools/check.sh) download and verify the tools, build the CLI, and run the tests.
+If [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) is already on `PATH`,
+use `BLOOD_CC=clang-18 tools/build.sh` to build only the CLI.
 
-## Check a change
+## Check a project
 
-Run the commands at the Git root.
+Run `blood-rules --staged` at the Git root before a commit.
+This checks the staged changes and skips compiler lint.
+To check only namespace headers, use `blood-rules --only L02 --staged -- src/input.blood`.
+The header check needs only Git. Pass literal paths relative to the repository root.
 
-| Command | Input |
-| --- | --- |
-| `blood-rules --staged` | Changed Blood files in the Git index |
-| `blood-rules` | Working files, with new traits compared to `HEAD` |
-| `blood-rules --base origin/main` | Working files, with new traits compared to the merge base |
-| `blood-rules --only L02 -- src/input.blood` | Namespace headers in the specified files |
-| `blood-rules --only L02 --staged -- src/input.blood` | The same headers in the Git index |
-| `blood-rules --explain L03` | The intent of a rule, by ID or name |
+Run `blood-rules` for a full check of tracked and non-ignored untracked Blood files.
+Prepare dependencies and generated sources first.
+Blood runs lint for each workspace and each package outside its member list.
+For naming checks, set `{"lexicon": true}` in each project's `blood-lint.json`.
 
-Use `--base` in CI. Fetch the base and its history first. The base controls which
-traits count as new. All other full checks still run on the complete working source.
+Full checks and checks for new traits require Blood on `PATH`.
+In CI, fetch the base branch and its history, then run `blood-rules --base origin/main`.
+The merge base replaces `HEAD` only for the new trait check.
 
-For example, a test declaration in `src/input.blood` produces a diagnostic like this.
+## Understand a finding
 
-```text
-src/input.blood:4:1 L03 error Move this test to a file ending in _tests.blood.
-```
+Run `blood-rules --explain L03` or see the [rule list](src/rules.blood).
+Compiler errors and warnings block the change. B01 through B07 also block selected advice.
 
-Move the declaration to `src/input_tests.blood` and stage both files. A fix in the
-working tree takes effect in `--staged` only after you stage it.
+- `0` means the checks passed. Other advice can remain.
+- `1` means a finding blocks the change.
+- `2` means a check could not finish. For incomplete coverage, check package membership and source directories.
 
-`--only L02` accepts one or more literal, repository-relative paths after `--`.
-It needs only Git. It checks exactly those files, including unchanged files.
-Exclude generated or third-party paths when you prepare the list.
-
-## Scope and limits
-
-The [rule list](src/rules.blood) gives the ID, name and action for each check.
-
-- The staged check parses changed source once with Tree-sitter. It skips compiler
-  lint. A new trait triggers one Blood implementation query per affected project.
-  If local Blood inputs differ from the index, the query uses a temporary checkout
-  of the index.
-- A full check reads tracked and non-ignored untracked Blood files. It runs
-  `blood --json lint` once for each workspace and each independent package.
-  Set `{"lexicon": true}` in `blood-lint.json` at each project root to enable
-  Blood's naming checks there.
-- Workspace membership comes from `workspace.blood`. Use explicit directories,
-  `.` for a root package, `pkg/*` for direct children or `pkg/**` for descendants.
-  A package outside the member list gets a separate check. Prepare dependencies
-  and generated sources before the full check. A missing package or a file
-  outside its source directory produces an incomplete result.
-- Local rules use syntax. For example, L06 checks known enum matches and L15
-  compares a manual `Default` with a declaration in the same file. These checks
-  can miss types defined elsewhere.
-- L16 counts distinct production types in the project. It ignores `_tests.blood`
-  implementations and counts specializations of one generic type together.
-  A trait ending in `Ext` can extend a type from the standard library, another
-  workspace package or a fetched dependency declared in the package manifest.
-  Removing an implementation from an existing trait does not trigger L16.
-  Full checks also verify existing L16 exceptions.
-- Blood errors and warnings block the check. B01 through B07 promote selected
-  Blood advice to errors. Other advice stays visible.
+Local rules use syntax and can miss types defined in other files.
+L16 checks new traits for two distinct production types. Test implementations do not count.
+Specializations of one generic type count once. An `Ext` trait can extend a foreign type.
+Full checks also verify existing L16 exceptions.
 
 ## Explain an exception
 
-Put a comment on its own line above the declaration or expression. Use one
-rule ID and explain why the exception applies.
+Put one rule ID and a reason on the line above the declaration or expression.
 
 ```blood
 // blood-rules expect L09: The wire format requires a coordinate pair.
 pub fn origin() -> (u64, u64) { (0, 0) }
 ```
 
-For L01 or L02 put the exception above the namespace or manifest. For L16 put
-it above the trait. When a rule runs, the comment must match exactly one
-finding. Empty reasons, unknown IDs, duplicate exceptions and stale exceptions
-fail the check. Exceptions cannot hide native Blood errors or warnings.
+For L01 or L02, put the comment above the namespace or manifest. For L16, put it above the trait.
+Each exception must match exactly one finding when the rule runs.
+Exceptions cannot suppress compiler errors or warnings.
 
-## Exit status
-
-| Code | Meaning |
-| --- | --- |
-| 0 | All requested checks passed. Advice can remain. |
-| 1 | A rule or compiler diagnostic blocks the change. |
-| 2 | A check could not finish. Check arguments, syntax, project coverage and tool output. |
-
-## Verify changes to Blood Rules
-
-`tools/check.sh` runs the same checks as CI. It runs formatting and architecture checks,
-Blood checks, the CLI on this repository, and the test suites. Use
-`tools/format.sh --write` to run [Bloodier](https://github.com/onurceri/bloodier).
-[Bandage](https://github.com/anveld-dev/bandage) uses [bandage.toml](bandage.toml)
-for architecture checks. Its open-world dead-code report is advisory.
-With `tools/check.sh --base REF`, Bandage reports new findings since the merge
-base, including unused code, new capabilities and new C symbols. This audit
-is advisory. Architecture errors still fail the check.
-
-To build only the grammar and Tree-sitter runtime, run
-`tools/build-parser.sh OUTPUT_DIRECTORY`.
-That script and `tools/fetch.sh` produce `libbloodtree.a`, `include/tree_sitter/api.h`
-and `NOTICE`. The [C adapter](src/syntax.c) belongs to the CLI.
-
-## License
-
-[MIT](LICENSE). The parser build writes dependency licenses to `build/parser/NOTICE`.
+[MIT license](LICENSE). The parser build writes dependency licenses to `build/parser/NOTICE`.
