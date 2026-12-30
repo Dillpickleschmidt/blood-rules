@@ -110,11 +110,13 @@ priv fn find_owner(
 priv fn extends_foreign(types: Set<str>, path: str, layout: Layout, index: Declarations) -> bool {
     if types.len() != 1 { return false }
     let name = types.items_view()[0]
-    let home = layout.package(path) ?? return false
-    if name.starts_with("std.") { return true }
+    let home = layout.enclosing(path) ?? return false
+    if home.external_namespaces.any({ prefix => name.starts_with(prefix) }) {
+        return true
+    }
     let .Some(file) = index.types.get_view(name) else { return false }
     let .Some(owner) = layout.package(file) else { return false }
-    owner != home
+    owner != home.prefix
 }
 
 priv fn production_types(

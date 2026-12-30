@@ -73,7 +73,8 @@ The [rule list](src/rules.blood) gives the ID, name and action for each check.
   can miss types defined elsewhere.
 - L16 counts distinct production types in the project. It ignores `_tests.blood`
   implementations and counts specializations of one generic type together.
-  A trait ending in `Ext` can extend a type known to belong to another package.
+  A trait ending in `Ext` can extend a type from the standard library, another
+  workspace package or a fetched dependency declared in the package manifest.
   Removing an implementation from an existing trait does not trigger L16.
   Full checks also verify existing L16 exceptions.
 - Blood errors and warnings block the check. B01 through B07 promote selected

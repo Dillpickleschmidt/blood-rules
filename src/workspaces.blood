@@ -9,6 +9,7 @@ priv struct Workspace {
 struct PackageRoot {
     prefix: str
     source: str
+    external_namespaces: Vec<str>
 }
 
 struct Layout {
@@ -16,12 +17,28 @@ struct Layout {
     packages: Vec<PackageRoot> = []
 }
 
-priv fn manifest_value(t: Tree, key: str) -> u64 {
-    let item = t.child(ROOT, "manifest_item")
+priv fn initializer_value(t: Tree, item: u64, key: str) -> u64 {
     for field in t.named(item, "field_initializer") {
         if t.value(field, "name") == key { return t.field(field, "value") }
     }
     0
+}
+
+priv fn manifest_value(t: Tree, key: str) -> u64 {
+    initializer_value(t, t.child(ROOT, "manifest_item"), key)
+}
+
+priv fn external_namespaces(t: Tree) -> Vec<str> {
+    let namespaces: Vec<str> = ["std."]
+    let list = t.child(manifest_value(t, "deps"), "list_expr")
+    for dep in t.code_children(list) {
+        let source = initializer_value(t, dep, "source")
+        let variant = t.text(t.child(source, "implicit_variant"))
+        if variant != ".Blood" && variant != ".Git" { continue }
+        let name = std.json.decode<str>(t.text(initializer_value(t, dep, "name"))) ?? continue
+        namespaces.push("$name.")
+    }
+    namespaces
 }
 
 priv fn member_strings(t: Tree) -> Vec<str> fails { Problem } {
@@ -54,7 +71,11 @@ priv fn add_manifest(path: str, t: Tree, mut layout: Layout) fails { Problem } {
         let source = package_source(t) catch {
             Problem { message } => fail Problem { message: "$path: $message" }
         }
-        layout.packages.push(PackageRoot { prefix, source })
+        layout.packages.push(PackageRoot {
+            prefix,
+            source,
+            external_namespaces: external_namespaces(t),
+        })
         return
     }
     let members = member_strings(t) catch {

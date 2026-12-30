@@ -31,7 +31,7 @@ build/blood-rules "$@" &
 lint=$!
 blood test
 wait "$lint"
-for suite in staged headers projects traits cli failures; do
+for suite in staged headers projects traits extensions cli failures; do
     "tests/$suite.sh"
     echo "passed $suite"
 done
