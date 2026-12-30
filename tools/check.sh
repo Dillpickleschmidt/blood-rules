@@ -20,7 +20,11 @@ export PATH="$PWD/.cache/blood:$PWD/.cache:$PATH"
 blood --version
 bandage --version
 bandage architecture --fail-on error
-bandage dead-code --open-world --fail-on never
+if [[ $# -eq 2 ]]; then
+    bandage audit --base "$2" --open-world --fail-on never
+else
+    bandage dead-code --open-world --fail-on never
+fi
 blood check
 tools/build.sh
 build/blood-rules "$@" &

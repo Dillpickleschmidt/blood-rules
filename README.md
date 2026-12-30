@@ -117,6 +117,9 @@ Blood checks, the CLI on this repository, and the test suites. Use
 `tools/format.sh --write` to run [Bloodier](https://github.com/onurceri/bloodier).
 [Bandage](https://github.com/anveld-dev/bandage) uses [bandage.toml](bandage.toml)
 for architecture checks. Its open-world dead-code report is advisory.
+With `tools/check.sh --base REF`, Bandage reports new findings since the merge
+base, including unused code, new capabilities and new C symbols. This audit
+is advisory. Architecture errors still fail the check.
 
 For a build with an existing Blood compiler, run `tools/build.sh`. To build only
 the grammar and Tree-sitter runtime, run `tools/build-parser.sh OUTPUT_DIRECTORY`.
