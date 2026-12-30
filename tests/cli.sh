@@ -16,6 +16,11 @@ cat >src/example.blood <<'BLOOD'
 /// Demonstrate ownership and return values.
 namespace seven
 
+@derive(Copy)
+priv struct DeviceCtx { id: u64 }
+priv service DeviceCtrl { fn reset() }
+priv trait DeviceErr { fn number(value: Self) -> u64 }
+
 pub struct ExportOpts {
     pub label: str
 }
@@ -67,6 +72,9 @@ check 1
 for id in B01 B02 B03 B04 B05 B06 B07; do
     grep -q " $id error " "$tmp/out" || { cat "$tmp/out" "$tmp/err"; exit 1; }
 done
+for name in ExportOpts DeviceCtx DeviceCtrl DeviceErr; do
+    grep -q " B05 error .*seven\.$name" "$tmp/out"
+done
 cp "$tmp/out" first
 check 1 --base HEAD
 diff -u first "$tmp/out"
@@ -84,6 +92,26 @@ git add src
 check 0 --staged
 check 1
 grep -q 'B02 has no matching' "$tmp/out"
+
+echo 'Package { name: "seven", src: "src", ffi: Ffi {} }' >package.blood
+cat >src/example.blood <<'BLOOD'
+/// Read a counter through an unsafe layer.
+namespace seven
+
+service Counter { fn read() -> u64 }
+layer Raw: Counter needs { std.Unsafe } { fn read() -> u64 { 1 } }
+
+pub fn main() {
+    provide { Raw, std.Unsafe } { let _ = Counter.read() }
+}
+BLOOD
+check 1
+grep -q ' L22 error ' "$tmp/out"
+sed -i 's/Raw, std.Unsafe/std.Unsafe, Raw/' src/example.blood
+check 1
+grep -q ' L22 error ' "$tmp/out"
+sed -i '/provide {/i\    // SAFETY: The caller has exclusive access to the counter.' src/example.blood
+check 0
 
 cat >src/example.blood <<'BLOOD'
 /// Check the import options.

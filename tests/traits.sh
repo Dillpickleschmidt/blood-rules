@@ -34,6 +34,10 @@ git add .
 git commit -qm 'add models'
 git switch -qc topic
 
+mkdir .cache
+echo .cache/ >>.git/info/exclude
+echo 'namespace sample' >.cache/compiler_example.blood
+
 file=stores/src/traits.blood
 cat >"$file" <<'BLOOD'
 /// Read records from sample stores.

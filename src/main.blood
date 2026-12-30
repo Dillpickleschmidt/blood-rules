@@ -11,7 +11,6 @@ Usage: blood-rules [--staged | --base REF]
   --base REF    Check working files and compare traits to the merge base with REF.
   --only L02    Check namespace headers on the listed files only. Use literal paths.
   --explain ID  Show the purpose of a rule, for example L09 or B01.
-  --version     Show the version.
   --help        Show this help.
 """
 
@@ -41,7 +40,6 @@ priv fn display(messages: [Diagnostic]) -> u8 needs { std.sys.Stdio } fails { Pr
 
 priv fn info(args: [str]) -> Option<str> fails { Problem } {
     if args.len == 1 && args[0] == "--help" { return .Some(USAGE) }
-    if args.len == 1 && args[0] == "--version" { return .Some("blood-rules 0.1.0") }
     if args.len == 2 && args[0] == "--explain" { return .Some(explain(args[1])?) }
     .None
 }

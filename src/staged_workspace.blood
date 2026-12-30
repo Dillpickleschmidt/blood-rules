@@ -26,19 +26,25 @@ priv fn listed(layout: Layout, path: str) -> bool {
     layout.workspaces.any { ws => ws.prefix == prefix }
 }
 
-priv fn disk_matches_index() -> bool needs { std.sys.Process } fails { Problem } {
+priv fn disk_matches_index(layout: Layout) -> bool needs { std.sys.Process } fails { Problem } {
     // Blood can load ignored source files. Include them in this comparison with the index.
     let changes = git([
         "ls-files", "--modified", "--others", "-z", "--",
         "*.blood", "*package.lock", "*blood-lint.json"
     ])?
-    changes.is_empty()
+    for path in changes.split("\0") {
+        if path.is_empty() { continue }
+        if !path.ends_with(".blood") || manifest(path) { return false }
+        if optional_root(layout, path)?.is_some() { return false }
+    }
+    true
 }
 
 priv fn query_directory(
     change: Changes,
+    layout: Layout,
 ) -> str needs { std.sys.Fs, std.sys.Process } fails { Problem } {
-    if !change.staged || disk_matches_index()? { return "." }
+    if !change.staged || disk_matches_index(layout)? { return "." }
     export_index()?
 }
 

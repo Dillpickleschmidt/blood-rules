@@ -18,18 +18,23 @@ typedef struct {
   bool more;
 } BrSession;
 
-BrSession *br_open(const uint8_t *src, size_t len) {
-  if (len > UINT32_MAX || (!src && len))
-    return NULL;
+static TSTree *parse_tree(const char *source, uint32_t len) {
   TSParser *parser = ts_parser_new();
   if (!parser)
     return NULL;
   TSTree *tree = NULL;
-  if (ts_parser_set_language(parser, tree_sitter_blood())) {
-    tree = ts_parser_parse_string(parser, NULL, src ? (const char *)src : "",
-                                  (uint32_t)len);
-  }
+  if (ts_parser_set_language(parser, tree_sitter_blood()))
+    tree = ts_parser_parse_string(parser, NULL, source, len);
   ts_parser_delete(parser);
+  return tree;
+}
+
+BrSession *br_open(const uint8_t *src, size_t len) {
+  if (len > UINT32_MAX)
+    return NULL;
+  if (!src && len)
+    return NULL;
+  TSTree *tree = parse_tree(src ? (const char *)src : "", (uint32_t)len);
   if (!tree)
     return NULL;
   BrSession *session = malloc(sizeof(*session));
@@ -80,9 +85,8 @@ void br_close(BrSession *session) {
   free(session);
 }
 
-uint64_t br_label(const BrSession *session, uint32_t table, uint32_t id,
-                  uint8_t *out, size_t cap) {
-  const TSLanguage *language = ts_tree_language(session->tree);
+uint64_t br_label(uint32_t table, uint32_t id, uint8_t *out, size_t cap) {
+  const TSLanguage *language = tree_sitter_blood();
   const char *name = table ? ts_language_field_name_for_id(language, id)
                            : ts_language_symbol_name(language, id);
   if (!name)

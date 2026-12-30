@@ -4,23 +4,23 @@ Blood Rules checks [Blood](https://github.com/anomalyco/blood) source in a Git r
 It checks the staged files before a commit and runs the full set of rules in CI.
 It reports problems and leaves the source and index unchanged.
 
-## Install
+## Build locally
 
-Use the [Linux x86-64 release](https://github.com/Dillpickleschmidt/blood-rules/releases)
-on a system with glibc and Git. Put [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28)
-on `PATH` for full checks and new traits. The binary includes the Blood parser.
+Use Git, Bash, curl, GNU tar, gzip, sha256sum, a C compiler, `ar`, Clang 18
+and Node.js on Linux x86-64 with glibc. Build from a checkout of `main`.
 
 ```sh
-archive=blood-rules-0.1.0-linux-x86_64.tar.gz
-url=https://github.com/Dillpickleschmidt/blood-rules/releases/download/v0.1.0
-curl -fLO "$url/$archive"
-curl -fLO "$url/$archive.sha256"
-sha256sum --check "$archive.sha256"
-mkdir -p "$HOME/.local/bin"
-tar -xzf "$archive" -C "$HOME/.local/bin" blood-rules
-export PATH="$HOME/.local/bin:$PATH"
-blood-rules --version
+git clone https://github.com/Dillpickleschmidt/blood-rules.git
+cd blood-rules
+BLOOD_CC=clang-18 tools/check.sh
+export PATH="$PWD/build:$PWD/.cache/blood:$PATH"
+blood-rules --help
 ```
+
+The first run downloads verified build inputs into `.cache/` and `build/`.
+The executable includes the Blood parser. Keep [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28)
+on `PATH` for full checks and new traits. With Blood already installed, use
+`BLOOD_CC=clang-18 tools/build.sh` for a build without the verification suite.
 
 ## Check a change
 
@@ -103,17 +103,9 @@ fail the check. Exceptions cannot hide native Blood errors or warnings.
 | 1 | A rule or compiler diagnostic blocks the change. |
 | 2 | A check could not finish. Check arguments, syntax, project coverage and tool output. |
 
-## Build and verify
+## Verify changes to Blood Rules
 
-Use Linux x86-64 with Bash, Git, curl, GNU tar, gzip, sha256sum, a C compiler,
-`ar`, Clang 18 and Node.js. The first run downloads verified build inputs to
-`.cache/` and `build/`. Run the same checks as CI with the following command.
-
-```sh
-BLOOD_CC=clang-18 tools/check.sh
-```
-
-This builds `build/blood-rules` and runs the formatter check, architecture checks,
+`tools/check.sh` runs the same checks as CI. It runs formatting and architecture checks,
 Blood checks, the CLI on this repository, and the test suites. Use
 `tools/format.sh --write` to run [Bloodier](https://github.com/onurceri/bloodier).
 [Bandage](https://github.com/anveld-dev/bandage) uses [bandage.toml](bandage.toml)
@@ -122,11 +114,11 @@ With `tools/check.sh --base REF`, Bandage reports new findings since the merge
 base, including unused code, new capabilities and new C symbols. This audit
 is advisory. Architecture errors still fail the check.
 
-For a build with an existing Blood compiler, run `tools/build.sh`. To build only
-the grammar and Tree-sitter runtime, run `tools/build-parser.sh OUTPUT_DIRECTORY`.
+To build only the grammar and Tree-sitter runtime, run
+`tools/build-parser.sh OUTPUT_DIRECTORY`.
 That script and `tools/fetch.sh` produce `libbloodtree.a`, `include/tree_sitter/api.h`
 and `NOTICE`. The [C adapter](src/syntax.c) belongs to the CLI.
 
 ## License
 
-[MIT](LICENSE). Release archives include the dependency licenses in `NOTICE`.
+[MIT](LICENSE). The parser build writes dependency licenses to `build/parser/NOTICE`.

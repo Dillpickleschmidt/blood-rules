@@ -128,7 +128,7 @@ priv fn trait_checks(
     prepare_traits(change, mut layout, mut reviews)?
     let batches = trait_batches(reviews)
     if batches.is_empty() { return }
-    let dir = query_directory(change)?
+    let dir = query_directory(change, layout)?
 
     let run = TraitRun { directory: dir.clone(), staged: change.staged, layout }
     query_projects(run, batches.values_view(), mut reviews, mut out)

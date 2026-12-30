@@ -31,7 +31,7 @@ priv const PROMOTIONS: [Rule; 7] = [
     Rule {
         id: "B05",
         name: "banned_knob_name",
-        help: "Use the full Options suffix for configuration.",
+        help: "Spell out Options, Config, Context, Control and Error in type, service and trait names. Use options and config for public fields and parameters.",
     },
     Rule {
         id: "B06",
